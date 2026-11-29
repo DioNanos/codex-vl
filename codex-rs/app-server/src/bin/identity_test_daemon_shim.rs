@@ -17,7 +17,10 @@ async fn main() -> anyhow::Result<()> {
     let first = args.next();
     match first.as_deref() {
         Some(value) if value == "daemon-start" => {
-            codex_app_server_daemon::run(codex_app_server_daemon::LifecycleCommand::Start).await?;
+            codex_app_server_daemon::run(codex_app_server_daemon::LifecycleCommand::Start {
+                feature_overrides: Default::default(),
+            })
+            .await?;
             Ok(())
         }
         Some(value) if value == "daemon-stop" => {

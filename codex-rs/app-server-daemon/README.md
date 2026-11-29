@@ -82,12 +82,12 @@ standalone layouts. npm/bun launches resolve to the currently running fork
 binary. Standalone layouts still resolve through the managed binary path under
 `CODEX_HOME`, but the fork does not fetch upstream standalone installers.
 
-On Windows, use a non-elevated PowerShell terminal whose host allows breakaway:
+On Windows the fork runs under WSL2 (see `docs/install.md`): the upstream
+Windows installer is not used. With the fork installed there, bootstrap the
+daemon from the fork binary:
 
-```powershell
-irm https://chatgpt.com/codex/install.ps1 | iex
-$codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
-& "$codexHome\packages\standalone\current\bin\codex.exe" app-server daemon bootstrap --remote-control
+```sh
+codex-vl app-server daemon bootstrap --remote-control
 ```
 
 `bootstrap` can use any complete CLI package. If no daemon package is installed,

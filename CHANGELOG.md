@@ -4,6 +4,114 @@ All notable Codex VL changes are tracked here.
 
 Codex VL tracks OpenAI Codex upstream, but this changelog only covers fork-specific work.
 
+## 0.172.0-vl.1 - 2026-11-28 - Upstream rust-v0.172.0
+
+### Codex VL changes
+
+- Upstream `rust-v0.172.0`: thread links from search results and transcripts
+  open saved conversations and nested agents inside the terminal, pressing
+  `Tab` completes arguments for supported slash commands (such as `/mcp lo` to
+  `/mcp login`), `Shift+Up` and `Shift+Down` jump between task groups in the
+  agent command center, optional stdio MCP servers with cached tool lists start
+  lazily on their first tool call by default, per-tool approval reviewers can
+  be configured for connected app tools in `config.toml`, and app-server
+  clients can select Amazon Bedrock Runtime during setup or sign-in. Upstream
+  fixes: `codex exec resume` preserves saved sandbox permissions, working
+  directory and workspace roots unless explicitly overridden, remote sessions
+  preserve working directories, workspace roots and writable paths across
+  different client and server operating systems, provider errors surface as
+  soon as they arrive in response streams with spend-limit scope reporting,
+  interrupting a parent turn preserves queued child-agent replies for the next
+  turn, `PageUp`/`PageDown` page through tall answer choices, and cloud replies
+  that finish after history loads update in place. Upstream chores: Code Mode
+  uses gRPC for all host connections (deprecating `code_mode_host_grpc`), the
+  bundled `openai-docs` skill covers migration to GPT-6.2 Astra and Sol, and
+  Python repository tooling verifies dependency hashes against the lockfile.
+- Fork adaptations and dependencies: unified-exec child environment hardening
+  uses a dedicated `ExecRequest::env_mut()` accessor alongside upstream's
+  read-only `env()`, the Vivling turn capsule summarizes from the same source
+  as desktop notifications (final message or committed turn response),
+  `codex-code-mode` drops the unused `codex-utils-process` dependency to match
+  upstream, `etherparse` in `codex-linux-sandbox` moves to `0.21.1`
+  (`RUSTSEC-2026-0596`) with the obsolete `RUSTSEC-2026-0253` waiver removed
+  from `deny.toml` and `.cargo/audit.toml`, and clippy warnings across the
+  memory core and Vivling model store are cleared.
+
+## 0.171.0-vl.1 - 2026-11-24 - Upstream rust-v0.171.0
+
+### Codex VL changes
+
+- Upstream `rust-v0.171.0`: the model catalogs gain GPT-6.2 Sol and Astra,
+  with Sol as the default catalog selection, the TUI workspace is enabled by
+  default with document previews, image previews and subagent transcripts
+  beside the main conversation, the non-Vim prompt composer gains
+  configurable undo and redo shortcuts, `codex exec --remote <ADDR>` starts
+  or resumes noninteractive sessions on an existing app server, `/rc` and
+  `/remote` manage local remote control and show device pairing codes, and
+  custom MCP status lines can be selected and authored through `/statusline`
+  when `tui_extensions_statusline` is enabled. Upstream fixes: drafts,
+  queued follow-ups and interrupted input stay with their original threads
+  when switching or resuming sessions, permission profiles survive working
+  directory changes, a late completion event no longer cancels the approvals
+  of a newer turn, earlier edits survive in aggregate diffs when a turn is
+  steered, scrolling no longer inserts stray characters, the composer caret
+  stays anchored while typing, redraws use current terminal dimensions, and
+  enterprise MCP sign-in works with identity providers that issue ID tokens
+  without refresh tokens. Upstream chores: source builds and release tooling
+  move to Rust 1.99.1, and XML dependencies are updated with obsolete
+  security advisory exceptions removed.
+- Loop schedules and dependencies: the daily schedules of `/loop` resolve
+  their time zone with `jiff` against an embedded database, so the same
+  schedule means the same time on every host, Android and Termux included,
+  and a rule change that does not move the clock is not read as a repeated
+  hour; `chrono-tz` leaves the tree. The voice runtime payloads are pinned to
+  `rust-v0.171.0`, the installation ID is read under a shared lock so that
+  readers do not serialize, and `rustix`, `url` and `cookie` move to their
+  patched releases.
+- Upstream `rust-v0.167.2` and `rust-v0.170.0`, whose changes this base
+  also carries: tool updates are sent incrementally by default on Google
+  Cloud Vertex AI, with `incremental_tools_legacy_gcp = false` under
+  `[features]` to opt out; WebRTC negotiation is added for realtime voice
+  calls in the TUI; OpenTelemetry HTTP exporters refresh their
+  authentication headers automatically; identically named MCP servers can
+  be used across environments behind experimental support; oversized
+  WebSocket requests fall back to HTTP without unnecessary retries; and
+  the MCP OAuth credential races during cancellation, login and logout
+  are fixed.
+
+## 0.167.0-vl.1 - 2026-11-06 - Upstream rust-v0.167.0
+
+### Codex VL changes
+
+- Upstream `rust-v0.167.0`: the agent command center opens in embedded mode
+  with `codex agents --no-daemon` and marks unread results and sessions, the
+  terminal session picker switches between connected backends while keeping
+  drafts, local image attachments preview in the composer and viewed image
+  paths become clickable, Google Cloud Vertex AI setup joins onboarding under
+  "Sign in another way" behind the `gcp_setup_wizard` feature, system proxy
+  support is exposed as an experimental setting, and patch details expand
+  inline while an approval prompt is open. Upstream fixes: saved chats stay
+  visible after model provider changes with an editable continuation prompt
+  for chats that cannot resume, `Ctrl+L` clears the display while keeping
+  history reachable through `Ctrl+T`, an exposed leading bang stays a literal
+  draft, network approval prompts close when their requests end and serialize
+  per endpoint, realtime V3 conversations preserve completed speech in chat
+  history, and context compaction accounts for retained output from failed
+  responses and responses without usable usage data. Upstream chores: DotSlash
+  manifests reference the Cargo packages shipped with the release and Linux
+  musl builds use fewer allocator arenas to reduce idle memory after
+  conversations unload.
+- Vivling session commands: `/vivling status`, `/vivling layout`, and
+  `/vivling loop-strategy` parse case-insensitively with whole-word argument
+  matching, `/vivling help` now lists `layout`, `loop-strategy`, and `memory`
+  with deprecated long forms resolved by their full command spelling, the
+  model errors say what the session commands actually do, `/loop` is
+  reachable directly from the slash command, and status distinguishes
+  managed-loop readiness from loop-owner readiness. Docs: the Vivling
+  command reference (`docs/vivling_commands.md`) covers every `/vivling`
+  subcommand, the sibling `/vl`, `/vla`, and `/loop` commands, and the
+  keyboard shortcuts, linked from the README.
+
 ## 0.166.0-vl.2 - 2026-11-03 - V8 security rebuild
 
 ### Codex VL changes

@@ -1,5 +1,6 @@
 ---
 source: tui/src/chatwidget/tests/questions_tests.rs
+assertion_line: 41
 expression: "render_bottom_popup(&chat, 80)"
 ---
 • Queued follow-up inputs
@@ -10,4 +11,4 @@ expression: "render_bottom_popup(&chat, 80)"
 
   Type your answer
 
-  enter submit   ⌃] skip   ⌥↓ main prompt   ⌥↑ next question
+  enter submit   ⌃] skip   ⇧→ main prompt   ⇧← next question

@@ -1074,6 +1074,21 @@ fn classe1_attribuzione_ai_assente_dalla_storia_del_fork() {
 
 // ---- CLASS 2: operator handle in the Rust sources --------------------
 
+/// Narrowest-possible class 2 exemption: one exact line of one upstream
+/// file, where the handle string appears as the directed-acyclic-graph
+/// acronym inside an upstream comment, not as a person. The match is on the
+/// whole trimmed line, so any other occurrence of the handle — a different
+/// line of the same file, an edit of this comment, the same line anywhere
+/// else — still counts and keeps the gate red.
+fn upstream_acronym_exempt(rel: &str, line: &str, handle: &str) -> bool {
+    rel == "codex-rs/code-mode-protocol/src/json_schema_types.rs"
+        && line.trim()
+            == format!(
+                "// Bound repeated refs and {} fan-out separately from cycle depth so one",
+                handle
+            )
+}
+
 #[test]
 fn classe2_handle_operatore_assente_dal_rust_tracciato() {
     let root = repo_root();
@@ -1103,6 +1118,9 @@ fn classe2_handle_operatore_assente_dal_rust_tracciato() {
         let text = String::from_utf8_lossy(&bytes);
         let mut n = 0usize;
         for line in text.lines() {
+            if upstream_acronym_exempt(rel, line, &handle) {
+                continue;
+            }
             if has_isolated(line, &handle) {
                 n += 1;
             }
@@ -1186,6 +1204,37 @@ fn i_motivi_mordano_ancora() {
     assert!(
         !has_isolated("let dag = build_dag();", &handle),
         "l'handle e' case-sensitive: 'dag' minuscolo non e' un leak"
+    );
+
+    // The class 2 exemption must stay a one-line exemption, not a
+    // file-level allowlist: only the exact upstream comment line in the
+    // exact upstream file is exempt, while the same handle on any other
+    // line of that same file, on an edited version of the line, or in any
+    // other file still counts.
+    let exempt_file = "codex-rs/code-mode-protocol/src/json_schema_types.rs";
+    let upstream_line = format!(
+        "// Bound repeated refs and {} fan-out separately from cycle depth so one",
+        handle
+    );
+    assert!(
+        upstream_acronym_exempt(exempt_file, &upstream_line, &handle),
+        "the exemption must cover exactly the known upstream comment line"
+    );
+    assert!(
+        !upstream_acronym_exempt(
+            exempt_file,
+            &format!("// ask {handle} about the fan-out budget"),
+            &handle
+        ),
+        "the exemption must NOT cover a different line of the same file"
+    );
+    assert!(
+        !upstream_acronym_exempt(exempt_file, &format!("{upstream_line} plus one"), &handle),
+        "the exemption must NOT cover an edited version of the line"
+    );
+    assert!(
+        !upstream_acronym_exempt("codex-rs/fork-gate/src/lib.rs", &upstream_line, &handle),
+        "the exemption must NOT cover the same line in another file"
     );
 
     // attribuzione AI: tutti i needle mordono nel corpo di un commit.
@@ -1676,6 +1725,729 @@ impl Drop for Scratch {
     }
 }
 
+/// Literal that replaces any URL this gate cannot sanitize: the raw string
+/// is never reported, it may carry credentials.
+const UNPARSEABLE_URL: &str = "<unparseable-url>";
+
+/// Literal that replaces any fetch refspec value that does not match the strict
+/// `(+)?refs/...:refs/...` shape: an unvalidated `.fetch` value must never leak.
+const INVALID_REFSPEC: &str = "<invalid-refspec>";
+
+fn is_valid_host(host: &str) -> bool {
+    if host.starts_with('[') {
+        let Some((addr, suffix)) = host.strip_prefix('[').and_then(|s| s.split_once(']')) else {
+            return false;
+        };
+        if addr.is_empty()
+            || !addr
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+        {
+            return false;
+        }
+        return suffix.strip_prefix(':').map_or(suffix.is_empty(), |port| {
+            !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit())
+        });
+    }
+    let hostname = if let Some((h, port)) = host.split_once(':') {
+        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        h
+    } else {
+        host
+    };
+    !hostname.is_empty()
+        && !hostname.starts_with('.')
+        && !hostname.ends_with('.')
+        && !hostname.contains("..")
+        && hostname
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+}
+
+/// Strips userinfo, query and fragment from a URL using only `std`. Host and
+/// path stay (needed to tell remotes apart); anything this minimal parser
+/// cannot handle — including spaces, control characters, quotes, backslashes,
+/// `?`/`#` in authority, scp-like forms or malformed authorities — becomes the
+/// literal `<unparseable-url>`: the raw string is never returned.
+fn sanitize_url(raw: &str) -> String {
+    if raw.is_empty()
+        || raw
+            .bytes()
+            .any(|b| b <= 0x20 || b == 0x7f || matches!(b, b'\'' | b'"' | b'\\'))
+    {
+        return UNPARSEABLE_URL.to_string();
+    }
+    let Some((scheme, rest)) = raw.split_once("://") else {
+        return UNPARSEABLE_URL.to_string();
+    };
+    let mut scheme_chars = scheme.chars();
+    let scheme_ok = matches!(scheme_chars.next(), Some(c) if c.is_ascii_alphabetic())
+        && scheme_chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    if !scheme_ok {
+        return UNPARSEABLE_URL.to_string();
+    }
+    // The authority ends at the first '/' with the query and fragment still
+    // in place: cutting on '?'/'#' up front would leak userinfo that
+    // contains them, and an authority that still carries one is ambiguous.
+    let (authority, raw_path) = rest.split_once('/').unwrap_or((rest, ""));
+    if authority.contains('?') || authority.contains('#') {
+        return UNPARSEABLE_URL.to_string();
+    }
+    // Userinfo is everything up to the LAST '@' of the authority.
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |parts| parts.1);
+    // Only the path is cut on the first query or fragment separator.
+    let path = raw_path.split(['?', '#']).next().unwrap_or("");
+    if scheme == "file" {
+        if path.is_empty() || (!host.is_empty() && !is_valid_host(host)) {
+            return UNPARSEABLE_URL.to_string();
+        }
+    } else if !is_valid_host(host) {
+        return UNPARSEABLE_URL.to_string();
+    }
+    if path.is_empty() {
+        return format!("{scheme}://{host}");
+    }
+    format!("{scheme}://{host}/{path}")
+}
+
+fn matches_exact_dir(candidate_path: &str, dir: &Path) -> bool {
+    if candidate_path == dir.display().to_string() {
+        return true;
+    }
+    fs::canonicalize(dir)
+        .ok()
+        .is_some_and(|canon| candidate_path == canon.display().to_string())
+}
+
+fn path_under_dir(candidate_path: &str, dir: &Path) -> bool {
+    fn under_str(candidate: &str, base: &str) -> bool {
+        candidate == base
+            || candidate
+                .strip_prefix(base)
+                .is_some_and(|tail| tail.starts_with('/'))
+    }
+    if under_str(candidate_path, &dir.display().to_string()) {
+        return true;
+    }
+    fs::canonicalize(dir)
+        .ok()
+        .is_some_and(|canon| under_str(candidate_path, &canon.display().to_string()))
+}
+
+fn format_known_url(raw: &str, repo: Option<&Path>, upstream: Option<&Path>) -> String {
+    let sanitized = sanitize_url(raw);
+    if sanitized == UNPARSEABLE_URL {
+        return sanitized;
+    }
+    if let Some(file_path) = sanitized.strip_prefix("file://") {
+        if upstream.is_some_and(|u| matches_exact_dir(file_path, u)) {
+            return "file://<upstream>".to_string();
+        }
+        if repo.is_some_and(|r| matches_exact_dir(file_path, r)) {
+            return "file://<repo>".to_string();
+        }
+    }
+    sanitized
+}
+
+fn is_valid_oid(s: &str) -> bool {
+    (4..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_valid_ref_token(s: &str, allow_star: bool) -> bool {
+    if s.is_empty()
+        || s.starts_with('/')
+        || s.ends_with('/')
+        || s.contains("//")
+        || s.contains("..")
+        || s.starts_with('.')
+        || s.ends_with('.')
+        || s.contains("/.")
+        || s.ends_with(".lock")
+    {
+        return false;
+    }
+    s.bytes().all(|b| {
+        b.is_ascii_alphanumeric()
+            || matches!(b, b'/' | b'-' | b'_' | b'.')
+            || (allow_star && b == b'*')
+    })
+}
+
+fn sanitize_fetch_refspec(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let body = trimmed.strip_prefix('+').unwrap_or(trimmed);
+    let Some((src, dst)) = body.split_once(':') else {
+        return INVALID_REFSPEC.to_string();
+    };
+    if dst.contains(':') {
+        return INVALID_REFSPEC.to_string();
+    }
+    let src_ok = src
+        .strip_prefix("refs/")
+        .is_some_and(|rest| !rest.is_empty())
+        && is_valid_ref_token(src, true);
+    let dst_ok = dst
+        .strip_prefix("refs/")
+        .is_some_and(|rest| !rest.is_empty())
+        && is_valid_ref_token(dst, true);
+    if src_ok && dst_ok {
+        trimmed.to_string()
+    } else {
+        INVALID_REFSPEC.to_string()
+    }
+}
+
+fn parse_fetch_ref_line(trimmed: &str) -> Option<String> {
+    let (flag, rest) = match trimmed.split_once(char::is_whitespace) {
+        Some((first, tail)) if matches!(first, "*" | "=" | "+" | "-" | "t" | "!") => {
+            (Some(first), tail.trim_start())
+        }
+        _ => (None, trimmed),
+    };
+    let (status_tok, after_status) = if let Some(inner_and_rest) = rest.strip_prefix('[') {
+        let (label, tail) = inner_and_rest.split_once(']')?;
+        let allowed_label = matches!(
+            label,
+            "new branch"
+                | "new tag"
+                | "new ref"
+                | "up to date"
+                | "deleted"
+                | "tag update"
+                | "rejected"
+        );
+        if !allowed_label {
+            return None;
+        }
+        (format!("[{label}]"), tail.trim_start())
+    } else {
+        let (range_tok, tail) = rest.split_once(char::is_whitespace)?;
+        let (old_oid, new_oid) = range_tok
+            .split_once("...")
+            .or_else(|| range_tok.split_once(".."))?;
+        if !is_valid_oid(old_oid) || !is_valid_oid(new_oid) {
+            return None;
+        }
+        (range_tok.to_string(), tail.trim_start())
+    };
+    let mut parts = after_status.split_whitespace();
+    let src = parts.next()?;
+    let arrow = parts.next()?;
+    let dst = parts.next()?;
+    if arrow != "->" {
+        return None;
+    }
+    let src_ok = (status_tok == "[deleted]" && src == "(none)") || is_valid_ref_token(src, false);
+    let dst_ok = is_valid_ref_token(dst, false);
+    if !src_ok || !dst_ok {
+        return None;
+    }
+    let note = match (parts.next(), parts.next(), parts.next()) {
+        (None, _, _) => "",
+        (Some("(forced"), Some("update)"), None) => " (forced update)",
+        (Some("(non-fast-forward)"), None, _) => " (non-fast-forward)",
+        _ => return None,
+    };
+    let flag_prefix = flag.map_or(String::new(), |f| format!("{f} "));
+    Some(format!("{flag_prefix}{status_tok} {src} -> {dst}{note}"))
+}
+
+fn push_omitted(out_lines: &mut Vec<String>, omitted: &mut usize) {
+    if *omitted > 0 {
+        let count = *omitted;
+        out_lines.push(format!("<{count} lines omitted>"));
+        *omitted = 0;
+    }
+}
+
+fn format_allow_listed_lines(
+    text: &str,
+    mut parse_line: impl FnMut(&str) -> Option<String>,
+) -> Vec<String> {
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut omitted: usize = 0;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(formatted) = parse_line(trimmed) {
+            push_omitted(&mut out_lines, &mut omitted);
+            out_lines.push(formatted);
+        } else {
+            omitted += 1;
+        }
+    }
+    push_omitted(&mut out_lines, &mut omitted);
+    out_lines
+}
+
+/// Allow-listed formatter for captured `git fetch -v` output: reconstructs only
+/// recognized `From <url>` and ref-update lines from validated fields, replacing
+/// every unrecognized line with a bounded `<N lines omitted>` counter.
+fn sanitize_fetch_output_stream(
+    text: &str,
+    repo: Option<&Path>,
+    upstream: Option<&Path>,
+) -> String {
+    let out_lines = format_allow_listed_lines(text, |trimmed| {
+        if let Some(url_raw) = trimmed.strip_prefix("From ") {
+            let safe_url = format_known_url(url_raw.trim(), repo, upstream);
+            return Some(format!("From {safe_url}"));
+        }
+        parse_fetch_ref_line(trimmed)
+    });
+    if out_lines.is_empty() {
+        "<empty>".to_string()
+    } else {
+        out_lines.join("\n")
+    }
+}
+
+fn sanitize_git_version_output(text: &str) -> String {
+    format_allow_listed_lines(text, |trimmed| {
+        if trimmed.starts_with("git version ")
+            && trimmed.bytes().all(|b| {
+                b.is_ascii_alphanumeric() || matches!(b, b' ' | b'.' | b'-' | b'_' | b'(' | b')')
+            })
+        {
+            Some(trimmed.to_string())
+        } else {
+            None
+        }
+    })
+    .join("\n")
+}
+
+fn sanitize_for_each_ref_output(text: &str) -> String {
+    format_allow_listed_lines(text, |trimmed| {
+        let mut parts = trimmed.split_whitespace();
+        match (parts.next(), parts.next(), parts.next()) {
+            (Some(refname), Some(oid), None)
+                if is_valid_ref_token(refname, false) && is_valid_oid(oid) =>
+            {
+                Some(format!("{refname} {oid}"))
+            }
+            _ => None,
+        }
+    })
+    .join("\n")
+}
+
+fn sanitize_ls_remote_output(text: &str) -> String {
+    format_allow_listed_lines(text, |trimmed| {
+        let mut parts = trimmed.split_whitespace();
+        match (parts.next(), parts.next(), parts.next()) {
+            (Some(oid), Some(refname), None)
+                if is_valid_oid(oid)
+                    && (refname == "HEAD" || is_valid_ref_token(refname, false)) =>
+            {
+                Some(format!("{oid}\t{refname}"))
+            }
+            _ => None,
+        }
+    })
+    .join("\n")
+}
+
+fn sanitize_fetch_refspec_lines(text: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        lines.push(sanitize_fetch_refspec(trimmed));
+    }
+    lines.join("\n")
+}
+
+fn sanitize_upstream_config_origins(
+    text: &str,
+    repo: Option<&Path>,
+    upstream: Option<&Path>,
+) -> String {
+    let mut origin_lines: Vec<String> = Vec::new();
+    for line in text.lines() {
+        // `--show-origin` separates the origin from the rest with a tab, and
+        // the origin itself may contain spaces ("command line:"). Discard any
+        // unexpected key, unexpected origin format, or malformed line.
+        let Some((origin, remainder)) = line.split_once('\t') else {
+            continue;
+        };
+        let Some((key, value)) = remainder.split_once(' ') else {
+            continue;
+        };
+        let value = value.trim();
+        if origin.is_empty() || key.is_empty() || value.is_empty() {
+            continue;
+        }
+        if !matches!(key, "remote.upstream.url" | "remote.upstream.fetch") {
+            continue;
+        }
+        let origin_label = if origin == "command line:" {
+            "command-line"
+        } else if let Some(path) = origin.strip_prefix("file:") {
+            if repo.is_some_and(|r| path_under_dir(path, r)) {
+                "repo"
+            } else if upstream.is_some_and(|u| path_under_dir(path, u)) {
+                "upstream"
+            } else if path.starts_with("/etc/") || path.contains("/etc/gitconfig") {
+                "system"
+            } else if path.ends_with("/.gitconfig") || path.contains("/.config/git/") {
+                "global"
+            } else {
+                continue;
+            }
+        } else {
+            continue;
+        };
+        let safe_value = if key == "remote.upstream.url" {
+            format_known_url(value, repo, upstream)
+        } else {
+            sanitize_fetch_refspec(value)
+        };
+        origin_lines.push(format!("{origin_label} {key} {safe_value}"));
+    }
+    origin_lines.join("\n")
+}
+
+// Pure unit test of the URL sanitizer: fake, recognizable values only, no real
+// names, no external process.
+#[test]
+fn sanitize_url_keeps_only_allow_listed_parts() {
+    // userinfo stripped, host and path kept
+    assert_eq!(
+        sanitize_url("https://fake-user:fake-token@example.invalid/org/repo.git"),
+        "https://example.invalid/org/repo.git"
+    );
+    // query and fragment stripped
+    assert_eq!(
+        sanitize_url("https://example.invalid/org/repo.git?k=v#frag"),
+        "https://example.invalid/org/repo.git"
+    );
+    // file:// keeps its path (empty host is valid there)
+    assert_eq!(
+        sanitize_url("file:///fake/tmp/up.git"),
+        "file:///fake/tmp/up.git"
+    );
+    // no path: nothing is appended
+    assert_eq!(
+        sanitize_url("https://example.invalid"),
+        "https://example.invalid"
+    );
+    // userinfo without a path: stripped, no separator added
+    assert_eq!(
+        sanitize_url("https://fake-user@example.invalid"),
+        "https://example.invalid"
+    );
+    // '@' in the path is not userinfo: the authority ends at the first '/'
+    assert_eq!(
+        sanitize_url("https://example.invalid/org/fake@name.git"),
+        "https://example.invalid/org/fake@name.git"
+    );
+    // the port survives with the userinfo stripped
+    assert_eq!(
+        sanitize_url("https://fake-user@example.invalid:8443/org/repo.git"),
+        "https://example.invalid:8443/org/repo.git"
+    );
+    // bracketed IPv6 host with port survives with userinfo stripped
+    assert_eq!(
+        sanitize_url("https://fake-user@[::1]:8443/org/repo.git"),
+        "https://[::1]:8443/org/repo.git"
+    );
+    // userinfo holding '#' or '?': the authority is ambiguous, fail closed
+    assert_eq!(
+        sanitize_url("https://user:p#ss@host.invalid/x"),
+        "<unparseable-url>"
+    );
+    assert_eq!(
+        sanitize_url("https://user:p?ss@host.invalid/x"),
+        "<unparseable-url>"
+    );
+    // a query before any path makes the authority ambiguous too
+    assert_eq!(
+        sanitize_url("https://host.invalid?x=1"),
+        "<unparseable-url>"
+    );
+    // query and fragment are cut from the path only
+    assert_eq!(
+        sanitize_url("https://host.invalid/p?x=1#f"),
+        "https://host.invalid/p"
+    );
+    // the fragment cut removes a later '@' as well
+    assert_eq!(
+        sanitize_url("https://u:p@host.invalid/a#b@c"),
+        "https://host.invalid/a"
+    );
+    // scp-like form: outside this minimal parser, never the raw string
+    assert_eq!(
+        sanitize_url("fake@host.invalid:org/repo"),
+        "<unparseable-url>"
+    );
+    // quotes, whitespace and control characters fail closed
+    for raw in [
+        "'https://fake-user:FAKE_TOKEN@example.invalid/repo'",
+        "\"https://fake-user:FAKE_TOKEN@example.invalid/repo\"",
+        "https://fake-user:FAKE_A FAKE_B@example.invalid/repo",
+        "https://fake-user@example.invalid/repo\tpart",
+        "https://fake-user@example.invalid/repo\npart",
+        "https://fake-user@example.invalid/repo\rpart",
+        "https://fake-user@example.invalid/repo\0part",
+    ] {
+        let out = sanitize_url(raw);
+        assert_eq!(out, "<unparseable-url>");
+        assert!(!out.contains("fake-user"));
+        assert!(!out.contains("FAKE_"));
+    }
+    // malformed authorities fail closed
+    for raw in [
+        "",
+        "https://",
+        "https:///org/repo",
+        "https://fake-user@/org/repo",
+        "https://:8443/org/repo",
+        "https://example.invalid:/org/repo",
+        "https://example.invalid:bad/org/repo",
+        "https://example.invalid:80:90/org/repo",
+        "https://fake-user@[::1/org/repo",
+        "file://",
+    ] {
+        assert_eq!(sanitize_url(raw), "<unparseable-url>", "input: {raw}");
+    }
+}
+
+// Pure unit tests for stream/config diagnostics: no free text and no
+// unvalidated config values leak into report lines.
+#[test]
+fn fetch_output_and_config_sanitizers_drop_unrecognized_values() {
+    // Unrecognized free text — including quoted URLs with spaces — is never echoed.
+    let quoted_err = "fatal: 'https://fake-user:FAKE_A FAKE_B@example.invalid/repo'";
+    let out_err = sanitize_fetch_output_stream(quoted_err, None, None);
+    assert_eq!(out_err, "<1 lines omitted>");
+    assert!(!out_err.contains("FAKE_"));
+    assert!(!out_err.contains("fake-user"));
+
+    // Arbitrary warning + unparseable `From` + recognized ref update lines.
+    let stream = concat!(
+        "From https://fake-user:FAKE_TOKEN@example.invalid/org/repo\n",
+        " * [new branch]      main       -> upstream/main\n",
+        "warning: arbitrary message https://fake-user:FAKE_X@example.invalid\n",
+        "   0123456..89abcdef  main       -> upstream/main\n",
+        " + 0123456...89abcdef main      -> upstream/main  (forced update)\n",
+        " * [new branch] main -> upstream/main FAKE_TRAILER\n",
+    );
+    let out_stream = sanitize_fetch_output_stream(stream, None, None);
+    assert_eq!(
+        out_stream,
+        concat!(
+            "From https://example.invalid/org/repo\n",
+            "* [new branch] main -> upstream/main\n",
+            "<1 lines omitted>\n",
+            "0123456..89abcdef main -> upstream/main\n",
+            "+ 0123456...89abcdef main -> upstream/main (forced update)\n",
+            "<1 lines omitted>",
+        )
+    );
+    assert!(!out_stream.contains("FAKE_"));
+    assert!(!out_stream.contains("fake-user"));
+
+    // Fetch refspec validator allows only valid refspecs and rejects fake URLs.
+    assert_eq!(
+        sanitize_fetch_refspec("+refs/heads/*:refs/remotes/upstream/*"),
+        "+refs/heads/*:refs/remotes/upstream/*"
+    );
+    assert_eq!(
+        sanitize_fetch_refspec("refs/heads/main:refs/remotes/upstream/main"),
+        "refs/heads/main:refs/remotes/upstream/main"
+    );
+    for bad in [
+        "https://fake-user:FAKE_TOKEN@example.invalid/repo",
+        "+refs/heads/*",
+        ":refs/remotes/upstream/main",
+        "refs/heads/main:refs/remotes/upstream/main:extra",
+        "heads/main:refs/remotes/upstream/main",
+        "",
+    ] {
+        let out = sanitize_fetch_refspec(bad);
+        assert_eq!(out, "<invalid-refspec>");
+        assert!(!out.contains("FAKE_"));
+        assert!(!out.contains("fake-user"));
+    }
+
+    // Config origins keep only `remote.upstream.{url,fetch}` from recognized origins.
+    let fake_repo = Path::new("/fake/tmp/repo");
+    let fake_up = Path::new("/fake/tmp/up.git");
+    let origins = concat!(
+        "command line:\tremote.probe.fetch https://fake-user:FAKE_TOKEN@example.invalid/repo\n",
+        "command line:\tremote.upstream.fetch https://fake-user:FAKE_TOKEN@example.invalid/repo\n",
+        "command line:\tremote.upstream.url https://fake-user:FAKE_TOKEN@example.invalid/repo\n",
+        "file:/fake/tmp/repo/.git/config\tremote.upstream.fetch +refs/heads/*:refs/remotes/upstream/*\n",
+        "file:/fake/tmp/repo/.git/config\tremote.upstream.url file:///fake/tmp/up.git\n",
+        "blob:deadbeef\tremote.upstream.url https://fake-user@example.invalid/repo\n",
+        "malformed-line-without-tab remote.upstream.url https://example.invalid/repo\n",
+    );
+    let out_origins = sanitize_upstream_config_origins(origins, Some(fake_repo), Some(fake_up));
+    assert_eq!(
+        out_origins,
+        concat!(
+            "command-line remote.upstream.fetch <invalid-refspec>\n",
+            "command-line remote.upstream.url https://example.invalid/repo\n",
+            "repo remote.upstream.fetch +refs/heads/*:refs/remotes/upstream/*\n",
+            "repo remote.upstream.url file://<upstream>",
+        )
+    );
+    assert!(!out_origins.contains("FAKE_"));
+    assert!(!out_origins.contains("fake-user"));
+    assert!(!out_origins.contains("remote.probe.fetch"));
+    assert!(!out_origins.contains("/fake/tmp"));
+}
+
+/// `git fetch -v upstream` with the output captured instead of `-q`: on some
+/// git versions the fetch exits 0 without creating refs/remotes/upstream, and
+/// a quiet fetch hides why. Still aborts the test when the fetch itself
+/// fails, emitting only status and allow-listed structured lines.
+fn fetch_upstream_verbose(root: &Path) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["fetch", "-v", "upstream"])
+        .output()
+        .expect("git fetch runnable");
+    let stdout_text = String::from_utf8_lossy(&out.stdout);
+    let stderr_text = String::from_utf8_lossy(&out.stderr);
+    let status = out.status;
+    let safe_stdout = sanitize_fetch_output_stream(&stdout_text, Some(root), None);
+    let safe_stderr = sanitize_fetch_output_stream(&stderr_text, Some(root), None);
+    let report = format!(
+        "$ git -C <repo> fetch -v upstream\nstatus: {status}\nstdout:\n{safe_stdout}\nstderr:\n{safe_stderr}"
+    );
+    assert!(
+        out.status.success(),
+        "git fetch -v upstream failed:\n{report}"
+    );
+    report
+}
+
+/// Failure-only diagnostics for the local fetch fixtures, restricted to
+/// allow-listed non-sensitive fields: git version, validated ref names and
+/// oids, the exit status of every command, validated upstream fetch refspec,
+/// sanitized/symbolic upstream URL and symbolic origins of the upstream remote
+/// config. Raw command output, unvalidated values and arbitrary environment
+/// data never enter the report. Every section is best-effort: this must never
+/// change a test outcome.
+fn fetch_diagnostics(repo: &Path, upstream: &Path) -> String {
+    /// One best-effort `git` run: the report shows label and exit status,
+    /// stdout stays with the caller so only allow-listed fields are shown.
+    struct GitOut {
+        label: String,
+        status: String,
+        stdout: String,
+    }
+    fn run(dir: Option<&str>, root: Option<&Path>, args: &[&str]) -> GitOut {
+        let mut cmd = Command::new("git");
+        if let Some(root) = root {
+            cmd.arg("-C").arg(root);
+        }
+        let dir_prefix = dir.map(|d| format!("-C {d} ")).unwrap_or_default();
+        let joined_args = args.join(" ");
+        let label = format!("$ git {dir_prefix}{joined_args}");
+        match cmd.args(args).output() {
+            Ok(o) => GitOut {
+                label,
+                status: o.status.to_string(),
+                stdout: String::from_utf8_lossy(&o.stdout).to_string(),
+            },
+            Err(e) => GitOut {
+                label,
+                status: format!("not runnable: {e}"),
+                stdout: String::new(),
+            },
+        }
+    }
+    fn section(out: &GitOut, body: &str) -> String {
+        let label = &out.label;
+        let status = &out.status;
+        if body.is_empty() {
+            format!("{label}\nstatus: {status}")
+        } else {
+            format!("{label}\nstatus: {status}\n{body}")
+        }
+    }
+    let mut sections: Vec<String> = Vec::new();
+
+    // Git version: allow-listed shape only.
+    let version = run(None, None, &["--version"]);
+    let version_body = sanitize_git_version_output(&version.stdout);
+    sections.push(section(&version, &version_body));
+
+    // Ref names and oids only: every line is re-validated structurally.
+    let refs_repo = run(
+        Some("<repo>"),
+        Some(repo),
+        &["for-each-ref", "--format=%(refname) %(objectname)", "refs/"],
+    );
+    let refs_repo_body = sanitize_for_each_ref_output(&refs_repo.stdout);
+    sections.push(section(&refs_repo, &refs_repo_body));
+    let refs_upstream = run(
+        Some("<upstream>"),
+        Some(upstream),
+        &["for-each-ref", "--format=%(refname) %(objectname)", "refs/"],
+    );
+    let refs_upstream_body = sanitize_for_each_ref_output(&refs_upstream.stdout);
+    sections.push(section(&refs_upstream, &refs_upstream_body));
+
+    // ls-remote of the upstream remote: exit status plus validated oid/ref pairs.
+    let ls_remote = run(Some("<repo>"), Some(repo), &["ls-remote", "upstream"]);
+    let ls_remote_body = sanitize_ls_remote_output(&ls_remote.stdout);
+    sections.push(section(&ls_remote, &ls_remote_body));
+
+    // Fetch refspec of the upstream remote: validated against strict refspec shape.
+    let refspec = run(
+        Some("<repo>"),
+        Some(repo),
+        &["config", "--get", "remote.upstream.fetch"],
+    );
+    let refspec_body = sanitize_fetch_refspec_lines(&refspec.stdout);
+    sections.push(section(&refspec, &refspec_body));
+
+    // Upstream URL: symbolic when matching known test paths, otherwise sanitized.
+    let url = run(
+        Some("<repo>"),
+        Some(repo),
+        &["remote", "get-url", "upstream"],
+    );
+    let trimmed_url = url.stdout.trim();
+    let url_body = if trimmed_url.is_empty() {
+        String::new()
+    } else {
+        format_known_url(trimmed_url, Some(repo), Some(upstream))
+    };
+    sections.push(section(&url, &url_body));
+
+    // Origins of `remote.upstream.{url,fetch}` only, mapped to symbolic labels.
+    let origins = run(
+        Some("<repo>"),
+        Some(repo),
+        &[
+            "config",
+            "--show-origin",
+            "--get-regexp",
+            "^remote\\.upstream\\.(url|fetch)$",
+        ],
+    );
+    let origins_body =
+        sanitize_upstream_config_origins(&origins.stdout, Some(repo), Some(upstream));
+    sections.push(section(&origins, &origins_body));
+
+    sections.join("\n----\n")
+}
+
 #[test]
 fn ref_stale_con_url_corretto_cade_invece_di_dare_zero_colpe() {
     // Caso misurato: ref stale (scaricati da un remote diverso) + URL corretto
@@ -1739,7 +2511,7 @@ fn ref_stale_con_url_corretto_cade_invece_di_dare_zero_colpe() {
         &tmp,
         &["remote", "add", "upstream", upstream_wrong.as_str()],
     );
-    git(&tmp, &["fetch", "-q", "upstream"]);
+    let fetch_report = fetch_upstream_verbose(&tmp);
     // Una plain fetch non crea refs/remotes/upstream/HEAD (non nel refspec
     // refs/heads/*:refs/remotes/upstream/*); se per varianti di git ci fosse,
     // lo si toglie per non confondere la provenienza con un ref non coperto da
@@ -1782,18 +2554,20 @@ fn ref_stale_con_url_corretto_cade_invece_di_dare_zero_colpe() {
         .is_some(),
         "il commit vietato deve essere nella storia di HEAD"
     );
+    let reachable_from_stale = git_try(
+        &tmp,
+        &[
+            "merge-base",
+            "--is-ancestor",
+            b_sha.as_str(),
+            "refs/remotes/upstream/main",
+        ],
+    )
+    .is_some();
     assert!(
-        git_try(
-            &tmp,
-            &[
-                "merge-base",
-                "--is-ancestor",
-                b_sha.as_str(),
-                "refs/remotes/upstream/main"
-            ]
-        )
-        .is_some(),
-        "il commit vietato deve essere raggiungibile dal ref stale (nascosto)"
+        reachable_from_stale,
+        "il commit vietato deve essere raggiungibile dal ref stale (nascosto)\n{fetch_report}\n{}",
+        fetch_diagnostics(&tmp, &wdir)
     );
 
     // (B) Senza controllo di provenienza: il gate seleziona 1 commit (C, pulito)
@@ -1946,7 +2720,7 @@ fn fetch_head_assente_in_un_worktree_e_un_fallimento_che_parla() {
             format!("file://{}", up.display()).as_str(),
         ],
     );
-    git(&repo, &["fetch", "-q", "upstream"]);
+    let fetch_report = fetch_upstream_verbose(&repo);
     let _ = git_try(&repo, &["update-ref", "-d", "refs/remotes/upstream/HEAD"]);
 
     // Worktree dal principale: vede i ref condivisi, non ha FETCH_HEAD.
@@ -1975,7 +2749,8 @@ fn fetch_head_assente_in_un_worktree_e_un_fallimento_che_parla() {
     .collect();
     assert!(
         !urefs.is_empty(),
-        "i ref upstream sono condivisi: il worktree li vede senza fetch propria"
+        "i ref upstream sono condivisi: il worktree li vede senza fetch propria (worktree urefs: {urefs:?})\n{fetch_report}\n{}",
+        fetch_diagnostics(&repo, &up)
     );
     let fh_rel = git(&wt, &["rev-parse", "--git-path", "FETCH_HEAD"])
         .trim()
@@ -1987,15 +2762,20 @@ fn fetch_head_assente_in_un_worktree_e_un_fallimento_che_parla() {
     };
     assert!(
         !fh_path.exists(),
-        "il FETCH_HEAD del worktree non esiste: nessuna fetch e' mai stata fatta qui"
+        "il FETCH_HEAD del worktree non esiste: nessuna fetch e' mai stata fatta qui\n{fetch_report}\n{}",
+        fetch_diagnostics(&repo, &up)
     );
 
     // Il gate in questo worktree: Err PARLANTE, non un generico «non leggibile».
     let expected = format!("{}/{}", UPSTREAM_HOST, UPSTREAM_REPO);
     let prov = provenienza_refs_provata(&wt, &expected);
-    let msg = prov
-        .expect_err("FETCH_HEAD assente: la provenienza non e' provabile, Err non Ok")
-        .join(" ");
+    let msg = match prov {
+        Err(lines) => lines.join(" "),
+        Ok(()) => panic!(
+            "FETCH_HEAD assente: la provenienza non e' provabile, Err non Ok\n{fetch_report}\n{}",
+            fetch_diagnostics(&repo, &up)
+        ),
+    };
     let fh_str = fh_path.display().to_string();
     for (perche, pezzo) in [
         (
@@ -2017,7 +2797,8 @@ fn fetch_head_assente_in_un_worktree_e_un_fallimento_che_parla() {
     ] {
         assert!(
             msg.contains(pezzo),
-            "il messaggio deve dire {perche}: {msg}"
+            "il messaggio deve dire {perche}: {msg}\n{fetch_report}\n{}",
+            fetch_diagnostics(&repo, &up)
         );
     }
 
@@ -2026,17 +2807,23 @@ fn fetch_head_assente_in_un_worktree_e_un_fallimento_che_parla() {
     git(&wt, &["fetch", "-q", "upstream"]);
     assert!(
         fh_path.exists(),
-        "la fetch fatta NEL worktree crea il FETCH_HEAD del worktree"
+        "la fetch fatta NEL worktree crea il FETCH_HEAD del worktree\n{fetch_report}\n{}",
+        fetch_diagnostics(&repo, &up)
     );
     // E la causa si sposta: non e' piu' «assente» (nel fixture resta Err per
     // l'URL file://, non canonicalizzabile per scelta: e' la dimostrazione
     // che il problema era quello, non un altro).
     let prov2 = provenienza_refs_provata(&wt, &expected);
-    let msg2 = prov2
-        .expect_err("col remote file:// del fixture l'URL resta non canonicalizzabile")
-        .join(" ");
+    let msg2 = match prov2 {
+        Err(lines) => lines.join(" "),
+        Ok(()) => panic!(
+            "col remote file:// del fixture l'URL resta non canonicalizzabile\n{fetch_report}\n{}",
+            fetch_diagnostics(&repo, &up)
+        ),
+    };
     assert!(
         !msg2.contains("FETCH_HEAD assente"),
-        "dopo la fetch nel worktree il problema non e' piu' l'assenza: {msg2}"
+        "dopo la fetch nel worktree il problema non e' piu' l'assenza: {msg2}\n{fetch_report}\n{}",
+        fetch_diagnostics(&repo, &up)
     );
 }

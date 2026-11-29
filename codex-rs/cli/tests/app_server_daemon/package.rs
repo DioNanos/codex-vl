@@ -58,7 +58,13 @@ fn packaged_daemon_launch(action: &str, initial: InitialDaemon) -> Result<()> {
     std::fs::write(
         package.join("codex-package.json"),
         serde_json::to_vec(&serde_json::json!({
-            "version": env!("CARGO_PKG_VERSION"), "target": target, "entrypoint": "bin/codex"
+            "version": env!("CARGO_PKG_VERSION"),
+            "target": target,
+            "entrypoint": "bin/codex",
+            // The daemon guard rejects a selection whose manifest has no
+            // variant or a foreign one, so the fixture must look like a real
+            // fork package.
+            "variant": "codex-vl"
         }))?,
     )?;
     if action == "start" && initial == InitialDaemon::Missing {

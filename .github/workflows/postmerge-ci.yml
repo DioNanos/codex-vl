@@ -10,15 +10,15 @@ jobs:
   # Keep reusable workflow calls alphabetized. Each child retains its own
   # workflow_dispatch trigger so maintainers can rerun flaky suites directly.
   rust-ci-full:
-    name: rust-ci-full
     permissions:
       contents: read
       actions: write
+      id-token: write
+    name: rust-ci-full
     uses: ./.github/workflows/rust-ci-full.yml
     secrets: inherit
 
   v8-canary:
-    name: v8-canary
     # v8-canary.yml looks up earlier runs of itself, so its build job asks for
     # `actions: read`. A nested workflow can never hold more than its caller,
     # and this repository defaults GITHUB_TOKEN to read-only, so without this
@@ -27,6 +27,8 @@ jobs:
     permissions:
       contents: read
       actions: read
+      id-token: write
+    name: v8-canary
     uses: ./.github/workflows/v8-canary.yml
     secrets: inherit
 

@@ -173,7 +173,7 @@ async fn resolve_session_target(
         &[super::resume_source_kinds(
             /*include_non_interactive*/ false,
         )],
-        /*model_provider*/ None,
+        /*model_providers*/ None,
     )
     .await?
     {
@@ -287,7 +287,6 @@ pub(super) async fn start_app_server_for_session_command(
     };
     let has_fleet_identity = super::has_nexuscrew_mcp_session();
     codex_app_server_client::prepare_nexuscrew_identity_channel()?;
-    let fleet_identity_proof = None;
     let mut app_server_target = super::app_server_target_for_launch(
         explicit_remote_endpoint,
         default_daemon,
@@ -397,7 +396,6 @@ pub(super) async fn start_app_server_for_session_command(
         .wrap_err("failed to initialize state database")?;
     let app_server = super::start_app_server(
         &mut app_server_target,
-        fleet_identity_proof,
         arg0_paths,
         config,
         cli_kv_overrides,

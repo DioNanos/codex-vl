@@ -2,10 +2,15 @@
 const { spawnSync } = require("node:child_process");
 const {
   chmodSync,
+  closeSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  readSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -18,7 +23,8 @@ const root = path.resolve(__dirname, "..");
 const target = "aarch64-apple-darwin";
 const manifest = path.join(root, "codex-rs", "Cargo.toml");
 const releaseDir = path.join(root, "codex-rs", "target", target, "release");
-const vendorCodexDir = path.join(root, "vendor", target, "bin");
+const vendorTargetDir = path.join(root, "vendor", target);
+const vendorCodexDir = path.join(vendorTargetDir, "bin");
 
 function fail(message) {
   console.error(`[codex-vl] ${message}`);
@@ -57,16 +63,344 @@ function hasRustupTarget(targetTriple) {
     .includes(targetTriple);
 }
 
-function appendRustflags(env, flags) {
-  const existing = env.RUSTFLAGS || "";
-  if (existing.includes("target-cpu=")) {
-    return env;
-  }
+// --- build commit stamp ---------------------------------------------------
+// The CLI and the voice helper shipped in this package handshake on the build
+// commit stamped into each binary at compile time (codex-rs/build-info falls
+// back to "dev"; codex-rs/voice-host rejects any value but its own). The helper
+// was compiled in CI with the package's commit. On the user's Mac the packaged
+// voice manifest is the only record of that commit, so the CLI build takes it
+// from there.
+const VOICE_MANIFEST_REL = path.join(
+  "codex-resources",
+  "voice",
+  "manifest.json",
+);
 
-  return {
-    ...env,
-    RUSTFLAGS: [existing, flags].filter(Boolean).join(" "),
+// Every failure here is an error, never a build without the stamp: that CLI
+// would install cleanly and be rejected by the helper at the first /voice.
+function readVoiceBuildCommit({ packageDir } = {}) {
+  if (typeof packageDir !== "string" || packageDir === "") {
+    throw new Error(
+      "the package directory is required to read the packaged voice manifest",
+    );
+  }
+  const manifestPath = path.join(packageDir, VOICE_MANIFEST_REL);
+  let text;
+  try {
+    text = readFileSync(manifestPath, "utf8");
+  } catch (error) {
+    throw new Error(
+      `the packaged voice manifest is not readable at ${manifestPath} ` +
+        `(${error.message}); without its buildCommit the CLI cannot be ` +
+        "stamped to match the voice helper",
+    );
+  }
+  let voiceManifest;
+  try {
+    voiceManifest = JSON.parse(text);
+  } catch (error) {
+    throw new Error(
+      `the packaged voice manifest at ${manifestPath} is not valid JSON: ` +
+        error.message,
+    );
+  }
+  const buildCommit = voiceManifest ? voiceManifest.buildCommit : null;
+  if (typeof buildCommit !== "string" || !/^[0-9a-f]{40}$/.test(buildCommit)) {
+    throw new Error(
+      `the packaged voice manifest at ${manifestPath} carries no usable ` +
+        `buildCommit (found ${JSON.stringify(buildCommit)}); the CLI cannot ` +
+        "be stamped to match the voice helper",
+    );
+  }
+  return buildCommit;
+}
+
+// The stamp comes from the package and is written after the inherited
+// environment: a value left in the user's shell would build a CLI that does
+// not match the helper.
+//
+// The flags of the caller are passed through untouched: the target's own
+// defaults already carry the CPU features the voice helper's crypto needs,
+// so no CPU is pinned here. A caller who wants more sets RUSTFLAGS.
+function cargoEnvironment(baseEnv, buildCommit, v8) {
+  const environment = {
+    ...baseEnv,
+    RUSTY_V8_ARCHIVE: v8.archive,
+    RUSTY_V8_SRC_BINDING_PATH: v8.binding,
+    STABLE_GIT_COMMIT: buildCommit,
   };
+  // Cargo's built-in git client cannot reach every host the vendored
+  // submodules live on, so the system git fetches them. An answer already
+  // present in the environment wins: the caller may have a reason.
+  if (baseEnv.CARGO_NET_GIT_FETCH_WITH_CLI === undefined) {
+    environment.CARGO_NET_GIT_FETCH_WITH_CLI = "true";
+  }
+  return environment;
+}
+
+function buildCli({ env, cwd = root, run = spawnSync }) {
+  return run(
+    "cargo",
+    [
+      "build",
+      "--manifest-path",
+      manifest,
+      "--target",
+      target,
+      "--release",
+      "-p",
+      "codex-cli",
+      // Code mode runs out-of-process since rust-v0.147.0: the CLI spawns this
+      // host next to itself and fails closed without it. Building only codex-cli
+      // leaves macOS installs with code mode permanently unavailable.
+      "-p",
+      "codex-code-mode-host",
+    ],
+    { cwd, env, stdio: "inherit" },
+  );
+}
+
+// The stamp reaches the executable as a plain string literal, so the built file
+// answers without being run. It is read in chunks - the CLI is hundreds of
+// megabytes - and the overlap keeps a match that straddles two reads.
+function binaryCarriesBuildCommit(
+  file,
+  buildCommit,
+  { chunkSize = 8 * 1024 * 1024 } = {},
+) {
+  if (!Number.isInteger(chunkSize) || chunkSize <= 0) {
+    throw new Error(`chunk size must be a positive integer, got ${chunkSize}`);
+  }
+  const wanted = Buffer.from(buildCommit, "utf8");
+  const overlap = wanted.length - 1;
+  const chunk = Buffer.alloc(chunkSize + overlap);
+  const fd = openSync(file, "r");
+  try {
+    let carried = 0;
+    for (;;) {
+      const read = readSync(fd, chunk, carried, chunkSize, null);
+      if (read === 0) return false;
+      const end = carried + read;
+      if (chunk.subarray(0, end).includes(wanted)) return true;
+      carried = Math.min(overlap, end);
+      chunk.copy(chunk, 0, end - carried, end);
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// The two programs a source build of the CLI produces, and the package ships.
+const CLI_BINARIES = ["codex", "codex-code-mode-host"];
+
+// Why the built CLI cannot be published, or null. Both programs have to be
+// there, and `codex` has to carry the stamp: the helper compiled in CI
+// refuses a CLI that reports the "dev" placeholder instead. The check reads
+// the binary where cargo left it, so it answers before anything under the
+// vendor directory is created or replaced.
+function builtCliFailure({ releaseDir, buildCommit } = {}) {
+  for (const binary of CLI_BINARIES) {
+    const source = path.join(releaseDir, binary);
+    if (!existsSync(source)) {
+      return `expected build output missing: ${source}`;
+    }
+  }
+  if (!binaryCarriesBuildCommit(path.join(releaseDir, "codex"), buildCommit)) {
+    return (
+      `the built CLI does not carry the package build commit ${buildCommit}: ` +
+      'the shipped voice helper would reject it ("incompatible voice ' +
+      'helper"). This is a build defect: reinstalling does not fix it.'
+    );
+  }
+  return null;
+}
+
+// What the publish does to the disk. A test passes its own `steps` for the
+// two a real filesystem cannot be made to fail from a test runner: a rename
+// into place, a chmod on a file just written.
+const PUBLISH_STEPS = {
+  copy: copyFileSync,
+  chmod: chmodSync,
+  rename: renameSync,
+  remove: rmSync,
+};
+
+// An earlier copy kept aside by a failed attempt must never be overwritten:
+// the fixed backup name would replace the real earlier program with whatever
+// that attempt left in place. The check runs at the very start of the install
+// (before anything is downloaded or built) and again next to the writes.
+// lstat, not exists: a dangling link on the name is a leftover too. Only
+// ENOENT means "there is no such name". Any other error is a check that could
+// not be made, and a name that cannot be checked is never reported as absent.
+function earlierCopiesFailure({ vendorCodexDir, lstat = lstatSync }) {
+  const kept = [];
+  for (const binary of CLI_BINARIES) {
+    const backup = path.join(vendorCodexDir, `${binary}.previous`);
+    try {
+      lstat(backup);
+      kept.push(backup);
+    } catch (error) {
+      if (error && error.code === "ENOENT") {
+        continue;
+      }
+      throw new Error(
+        `Could not check for an earlier copy at ${backup}: ` +
+          `${(error && error.code) || (error && error.message) || "unknown"}. ` +
+          "Nothing was touched: the install stopped before anything was " +
+          "downloaded or built.",
+      );
+    }
+  }
+  if (kept.length === 0) {
+    return null;
+  }
+  return (
+    "An earlier copy is already kept aside at " +
+    `${kept.join(", ")}. ` +
+    "Nothing was touched: put that copy back where it belongs, or move it " +
+    "away, and run the install again."
+  );
+}
+
+// Puts the built programs into the package, once builtCliFailure is null:
+// both of them or neither. The programs found in place are moved aside, then
+// the built ones take their place. Whatever fails before that is done is
+// undone, last step first, so an install that was there is there again — and
+// the error says whether it is.
+function publishBuiltCli({
+  releaseDir,
+  vendorCodexDir,
+  buildCommit,
+  steps = {},
+} = {}) {
+  const failure = builtCliFailure({ releaseDir, buildCommit });
+  if (failure) {
+    throw new Error(failure);
+  }
+  const programs = CLI_BINARIES.map((binary) => ({
+    built: path.join(releaseDir, binary),
+    partial: path.join(vendorCodexDir, `${binary}.partial`),
+    destination: path.join(vendorCodexDir, binary),
+    backup: path.join(vendorCodexDir, `${binary}.previous`),
+  }));
+  // The backup name is fixed so an earlier program stays findable after a
+  // failure. That only works while it is the only copy kept aside: a
+  // leftover from an earlier attempt would be overwritten with whatever the
+  // failed attempt left in place, so this attempt stops before touching
+  // anything at all.
+  const earlierCopies = earlierCopiesFailure({ vendorCodexDir });
+  if (earlierCopies) {
+    throw new Error(earlierCopies);
+  }
+  mkdirSync(vendorCodexDir, { recursive: true });
+  const disk = { ...PUBLISH_STEPS, ...steps };
+  // How to undo each step done so far, in the order it was done, and what
+  // each program actually was: a new one activated here, or the earlier one
+  // put back by the undo. The disk alone cannot tell them apart.
+  const undo = [];
+  const activated = new Set();
+  const putBack = new Set();
+  try {
+    for (const { built, partial } of programs) {
+      // Registered before the chmod: a file that cannot be made executable
+      // must not be left behind.
+      disk.copy(built, partial);
+      undo.push({
+        left: path.basename(partial),
+        restore: () => disk.remove(partial, { force: true }),
+      });
+      disk.chmod(partial, 0o755);
+    }
+    for (const { destination, backup } of programs) {
+      if (existsSync(destination)) {
+        disk.rename(destination, backup);
+        undo.push({
+          left: path.basename(destination),
+          destination,
+          restore: () => disk.rename(backup, destination),
+        });
+      } else {
+        // Nothing was there for this program: none may be left behind.
+        undo.push({
+          left: path.basename(destination),
+          destination,
+          restore: () => disk.remove(destination, { force: true }),
+        });
+      }
+    }
+    for (const { partial, destination } of programs) {
+      disk.rename(partial, destination);
+      activated.add(destination);
+    }
+  } catch (error) {
+    const notBack = [];
+    for (const { left, destination, restore } of undo.reverse()) {
+      try {
+        restore();
+        if (destination) {
+          putBack.add(destination);
+        }
+      } catch {
+        notBack.push(left);
+      }
+    }
+    // The two programs do not roll back as a unit, and what each one is now
+    // comes from what was done to it: a program activated here and not put
+    // back is the new one — on a first install it has no ".previous" next to
+    // it, and the disk alone would call it earlier. Never "nothing was
+    // installed" while a new program sits where the launcher starts it.
+    const states = programs.map(({ destination }) => {
+      const name = path.basename(destination);
+      if (activated.has(destination) && !putBack.has(destination)) {
+        return `${name} is the new program`;
+      }
+      return existsSync(destination)
+        ? `${name} is the previous program`
+        : `${name} is absent`;
+    });
+    const backups = programs
+      .filter(({ backup }) => existsSync(backup))
+      .map(({ backup }) => backup);
+    const kept = backups.length
+      ? ` The earlier programs are kept at: ${backups.join(", ")}.`
+      : "";
+    const mixed = `Now: ${states.join(", ")}.${kept}`;
+    const anyNew = programs.some(
+      ({ destination }) =>
+        activated.has(destination) && !putBack.has(destination),
+    );
+    if (!anyNew && notBack.length === 0) {
+      throw new Error(
+        `${error.message}. Nothing was installed: the package is as it was ` +
+          `before. ${mixed}`,
+      );
+    }
+    const notBackText = notBack.length
+      ? ` These could not be put back: ${notBack.join(", ")}.`
+      : "";
+    throw new Error(`${error.message}. ${mixed}${notBackText}`);
+  }
+  // Both programs are in place: what they replaced is not needed anymore.
+  // Removing the earlier copies is best effort — an install whose programs
+  // are already the new ones must not fail on a leftover file. When one
+  // stays, it is named on stderr and the install goes on.
+  const stillThere = [];
+  for (const { backup } of programs) {
+    try {
+      disk.remove(backup, { force: true, recursive: true });
+    } catch {
+      if (existsSync(backup)) {
+        stillThere.push(backup);
+      }
+    }
+  }
+  if (stillThere.length > 0) {
+    console.error(
+      "[codex-vl] warning: the two programs are in place, but these earlier " +
+        `copies could not be removed: ${stillThere.join(", ")}. ` +
+        "The install continues.",
+    );
+  }
 }
 
 // --- ripgrep provisioning -------------------------------------------------
@@ -359,6 +693,29 @@ function main() {
     fail("source payload is missing codex-rs/Cargo.toml");
   }
 
+  // Fail in a second, not after half an hour of building: a copy kept aside
+  // by a failed attempt stops the install before anything is downloaded or
+  // compiled. The publish checks again, next to the writes.
+  let earlierCopies;
+  try {
+    earlierCopies = earlierCopiesFailure({ vendorCodexDir });
+  } catch (error) {
+    fail(error.message);
+  }
+  if (earlierCopies) {
+    fail(earlierCopies);
+  }
+
+  // Read before anything is downloaded or compiled: a package that cannot
+  // stamp the CLI would build for half an hour and end with a CLI the shipped
+  // voice helper rejects.
+  let buildCommit;
+  try {
+    buildCommit = readVoiceBuildCommit({ packageDir: vendorTargetDir });
+  } catch (error) {
+    fail(error.message);
+  }
+
   console.log("[codex-vl] preflight: checking macOS build dependencies");
 
   const xcodeOk = hasXcodeCLT();
@@ -461,47 +818,28 @@ function main() {
   }
   console.log("[codex-vl] V8 prebuilt verified");
 
-  const build = spawnSync(
-    "cargo",
-    [
-      "build",
-      "--manifest-path",
-      manifest,
-      "--target",
-      target,
-      "--release",
-      "-p",
-      "codex-cli",
-      // Code mode runs out-of-process since rust-v0.147.0: the CLI spawns this
-      // host next to itself and fails closed without it. Building only codex-cli
-      // leaves macOS installs with code mode permanently unavailable.
-      "-p",
-      "codex-code-mode-host",
-    ],
-    {
-      cwd: root,
-      env: {
-        ...appendRustflags(process.env, "-C target-cpu=native"),
-        RUSTY_V8_ARCHIVE: v8Archive,
-        RUSTY_V8_SRC_BINDING_PATH: v8Binding,
-      },
-      stdio: "inherit",
-    },
-  );
+  console.log(`[codex-vl] building the CLI with build commit ${buildCommit}`);
+
+  const build = buildCli({
+    env: cargoEnvironment(process.env, buildCommit, {
+      archive: v8Archive,
+      binding: v8Binding,
+    }),
+  });
 
   if (build.status !== 0) {
     process.exit(build.status || 1);
   }
 
-  mkdirSync(vendorCodexDir, { recursive: true });
-  for (const binary of ["codex", "codex-code-mode-host"]) {
-    const src = path.join(releaseDir, binary);
-    const dest = path.join(vendorCodexDir, binary);
-    if (!existsSync(src)) {
-      fail(`expected build output missing: ${src}`);
-    }
-    copyFileSync(src, dest);
-    chmodSync(dest, 0o755);
+  // The launcher starts whatever sits in bin/codex, so the built CLI is
+  // proven to be the one this package stamped before it is copied there:
+  // a CLI the helper would refuse is never published, and an install that
+  // was valid before is not replaced by it.
+  try {
+    publishBuiltCli({ releaseDir, vendorCodexDir, buildCommit });
+  } catch (error) {
+    // The publish says what it left behind; nothing is added to that here.
+    fail(error.message);
   }
 
   // The daemon requires the codex-package layout manifest next to the
@@ -535,7 +873,6 @@ function main() {
 
   // The source build cannot produce ripgrep, but the daemon will not install a
   // package without it: the layout is only complete after this step.
-  const vendorTargetDir = path.join(root, "vendor", target);
   let provisionError = null;
   try {
     provisionRipgrep({
@@ -553,6 +890,7 @@ function main() {
         "--allow-scripts=@mmmbuto/codex-vl --foreground-scripts",
     );
   }
+
   console.log(
     `[codex-vl] package layout complete: ` +
       PACKAGE_REQUIREMENTS.map(({ relative }) => relative).join(", "),
@@ -571,4 +909,10 @@ module.exports = {
   findCodesign,
   codesignAdhoc,
   commandInPath,
+  readVoiceBuildCommit,
+  cargoEnvironment,
+  buildCli,
+  binaryCarriesBuildCommit,
+  publishBuiltCli,
+  earlierCopiesFailure,
 };

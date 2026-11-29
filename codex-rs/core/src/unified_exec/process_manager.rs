@@ -27,7 +27,6 @@ use crate::exec_env::inject_session_env;
 use crate::exec_env::set_tool_call_id_env_var;
 use crate::guardian::GuardianReviewContext;
 use crate::plugins::metrics::finish_and_track_measurements;
-use crate::sandboxing::ExecOptions;
 use crate::sandboxing::ExecRequest;
 use crate::sandboxing::ExecServerEnvConfig;
 use crate::tools::ApprovalContext;
@@ -42,7 +41,6 @@ use crate::tools::runtimes::is_managed_proxy_env_var;
 use crate::tools::runtimes::unified_exec::UnifiedExecAttempt;
 use crate::tools::runtimes::unified_exec::UnifiedExecRequest as UnifiedExecToolRequest;
 use crate::tools::runtimes::unified_exec::UnifiedExecRuntime;
-use crate::tools::sandboxing::SandboxAttempt;
 use crate::tools::sandboxing::ToolCtx;
 use crate::tools::sandboxing::ToolError;
 use crate::unified_exec::ExecCommandRequest;
@@ -85,7 +83,6 @@ use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ExecCommandSource;
 use codex_protocol::protocol::TerminalInteractionEvent;
 use codex_protocol::shell_environment::is_non_inheritable_env_var;
-use codex_sandboxing::SandboxCommand;
 use codex_tools::ToolName;
 use codex_utils_head_tail_buffer::HeadTailBuffer;
 use codex_utils_output_truncation::approx_tokens_from_byte_count;
@@ -267,26 +264,27 @@ fn exec_server_env_for_request_for_target(
     Option<codex_exec_server::ExecEnvPolicy>,
     HashMap<String, String>,
 ) {
-    let (mut policy, mut env) =
-        if let Some(exec_server_env_config) = &request.exec_server_env_config {
-            let mut env =
-                env_overlay_for_exec_server(&request.env, &exec_server_env_config.local_policy_env);
-            if request.exec_server_shell_snapshot.is_some()
-                && !exec_server_env_config.policy.r#set.contains_key("PATH")
-            {
-                env.remove("PATH");
-            }
-            if request.exec_server_managed_network.is_some() {
-                for (key, value) in &request.env {
-                    if is_managed_proxy_env_var(key, value) {
-                        env.insert(key.clone(), value.clone());
-                    }
+    let (mut policy, mut env) = if let Some(exec_server_env_config) =
+        &request.exec_server_env_config
+    {
+        let mut env =
+            env_overlay_for_exec_server(request.env(), &exec_server_env_config.local_policy_env);
+        if request.exec_server_shell_snapshot.is_some()
+            && !exec_server_env_config.policy.r#set.contains_key("PATH")
+        {
+            env.remove("PATH");
+        }
+        if request.exec_server_managed_network.is_some() {
+            for (key, value) in request.env() {
+                if is_managed_proxy_env_var(key, value) {
+                    env.insert(key.clone(), value.clone());
                 }
             }
-            (Some(exec_server_env_config.policy.clone()), env)
-        } else {
-            (None, request.env.clone())
-        };
+        }
+        (Some(exec_server_env_config.policy.clone()), env)
+    } else {
+        (None, request.env().clone())
+    };
     codex_utils_process::scrub_private_launcher_env(&mut env, target_os);
     if let Some(policy) = policy.as_mut() {
         codex_utils_process::scrub_private_launcher_env(&mut policy.r#set, target_os);
@@ -309,25 +307,34 @@ fn exec_server_params_for_request(
     // Threads sharing an executor and sandbox retries can reuse a public handle
     // while the executor still retains its previous process.
     let exec_server_process_id = format!("{process_id}-{}", Uuid::new_v4());
-    codex_exec_server::ExecParams {
+    let mut params = codex_exec_server::ExecParams {
         process_id: exec_server_process_id.into(),
         metadata: tool_ctx.map(|ctx| codex_exec_server::ExecMetadata {
             thread_id: Some(ctx.session.thread_id()),
             tool_call_id: Some(ctx.call_id.clone()),
         }),
-        argv: request.command.clone(),
-        cwd: request.cwd.clone(),
+        argv: request.argv().to_vec(),
+        cwd: request.cwd().clone(),
         env_policy,
         shell_snapshot: request.exec_server_shell_snapshot.clone(),
         env,
         tty,
         pipe_stdin: false,
-        arg0: request.arg0.clone(),
+        arg0: request.arg0().clone(),
         sandbox,
         enforce_managed_network: request.exec_server_enforce_managed_network,
         managed_network: request.exec_server_managed_network.clone(),
         network_proxy: request.exec_server_network_proxy.clone(),
+    };
+    let sandboxed = params.sandbox.is_some();
+    // A prepared context uses the local sandbox. A remote proxy uses the executor's OS.
+    if let Some(local) = &mut params.managed_network {
+        local.transparent_tcp &= sandboxed && cfg!(target_os = "linux");
     }
+    if let Some(remote) = &mut params.network_proxy {
+        remote.proxy.transparent_tcp &= sandboxed;
+    }
+    params
 }
 
 /// Borrowed process state prepared for a `write_stdin` or poll operation.
@@ -429,30 +436,28 @@ async fn network_denial_message_for_session(
     }
 }
 
-async fn wait_for_late_network_denial(network_cancelled: Option<CancellationToken>) -> bool {
-    let Some(network_cancelled) = network_cancelled else {
-        return false;
-    };
-    if network_cancelled.is_cancelled() {
-        return true;
-    }
-
-    tokio::select! {
-        _ = network_cancelled.cancelled() => true,
-        _ = tokio::time::sleep(LATE_NETWORK_DENIAL_GRACE_PERIOD) => false,
-    }
+async fn wait_for_late_network_denial(network_cancelled: &CancellationToken) -> bool {
+    tokio::time::timeout(
+        LATE_NETWORK_DENIAL_GRACE_PERIOD,
+        network_cancelled.cancelled(),
+    )
+    .await
+    .is_ok()
 }
 
 async fn finish_deferred_network_approval_after_process_exit_for_session(
     session: Option<&Arc<crate::session::session::Session>>,
     deferred: Option<DeferredNetworkApproval>,
 ) -> Result<(), String> {
-    wait_for_late_network_denial(
-        deferred
-            .as_ref()
-            .map(DeferredNetworkApproval::cancellation_token),
-    )
-    .await;
+    if let Some(approval) = &deferred {
+        let network_cancelled = approval.cancellation_token();
+        // Finishing below unregisters the call before we report the outcome.
+        tokio::select! {
+            biased;
+            _ = approval.remote_decisions_drained() => {}
+            _ = wait_for_late_network_denial(&network_cancelled) => {}
+        }
+    }
     finish_deferred_network_approval_for_session(session, deferred).await
 }
 
@@ -512,7 +517,8 @@ fn terminate_process_on_network_denial(
         let denied = tokio::select! {
             _ = network_cancelled.cancelled() => true,
             _ = process_exited.cancelled() => {
-                wait_for_late_network_denial(Some(network_cancelled.clone())).await
+                // A yielded process stays registered until its next poll.
+                wait_for_late_network_denial(&network_cancelled).await
             }
         };
         if !denied {
@@ -655,8 +661,8 @@ impl UnifiedExecProcessManager {
             /*turn_diff_tracker*/ None,
         );
         event_ctx.model_context = Some(&model_context);
-        let plugin_attribution = if prepared.turn_environment.environment.is_remote() {
-            let file_system = prepared.turn_environment.environment.get_filesystem();
+        let plugin_attribution = if prepared.turn_environment.environment().is_remote() {
+            let file_system = prepared.turn_environment.environment().get_filesystem();
             context
                 .step_context
                 .turn
@@ -944,7 +950,7 @@ impl UnifiedExecProcessManager {
             exit_code,
             original_token_count: Some(original_token_count),
             hook_command: Some(prepared.hook_command.clone()),
-            tool_cwd: (!prepared.turn_environment.environment.is_remote())
+            tool_cwd: (!prepared.turn_environment.environment().is_remote())
                 .then(|| prepared.cwd.clone()),
         };
 
@@ -1048,6 +1054,7 @@ impl UnifiedExecProcessManager {
                 return Err(unreviewable_input_error());
             }
             let approval_context = ApprovalContext {
+                exec_requirement: None,
                 review_context: GuardianReviewContext::from(&context.step_context),
                 cancellation_token: Some(context.cancellation_token.clone()),
                 call_id: context.call_id.clone(),
@@ -1386,37 +1393,26 @@ impl UnifiedExecProcessManager {
         &self,
         process_id: i32,
         tool_ctx: &ToolCtx,
-        command: SandboxCommand,
-        options: ExecOptions,
-        attempt: &SandboxAttempt<'_>,
+        mut request: ExecRequest,
         network: Option<&NetworkProxy>,
-        network_proxy_launch: Option<codex_network_proxy::RemoteNetworkProxyLaunchConfig>,
-        environment_id: Option<&str>,
         exec_server_env_config: Option<ExecServerEnvConfig>,
         shell_snapshot: Option<codex_exec_server::ShellSnapshotRequest>,
         windows_sandbox_proxy_settings_mode: codex_sandboxing::WindowsSandboxProxySettingsMode,
         tty: bool,
         environment: &codex_exec_server::Environment,
     ) -> Result<UnifiedExecProcess, ToolError> {
-        let mut request = if environment.is_remote() || shell_snapshot.is_some() {
-            attempt.env_for_exec_server(command, options).await
-        } else {
-            attempt
-                .env_for(command, options, network, environment_id)
-                .await
-        }
-        .map_err(ToolError::Codex)?;
-        finalize_unified_exec_request(&mut request.env);
-        let network_policy_decider = network_proxy_launch
+        let network_policy_decider = request
+            .exec_server_network_proxy
             .as_ref()
             .filter(|launch| launch.policy_decision_timeout_ms.is_some())
             .and_then(|launch| network?.remote_policy_decider(launch.proxy.allow_local_binding));
-        if environment.is_remote() && network.is_some() && network_proxy_launch.is_none() {
-            request.exec_server_enforce_managed_network = false;
-        }
-        request.exec_server_network_proxy = network_proxy_launch;
         request.exec_server_env_config = exec_server_env_config;
         request.exec_server_shell_snapshot = shell_snapshot;
+        // codex-vl: the request environment is complete here and this is the only
+        // production entry to the backend dispatch below — the exec server, the
+        // shell snapshot, the local PTY. The launcher-private names must not
+        // travel any of those roads.
+        finalize_unified_exec_request(request.env_mut());
         self.open_session_with_prepared_exec_env(
             process_id,
             &request,
@@ -1486,27 +1482,28 @@ impl UnifiedExecProcessManager {
         }
 
         // TODO(anp): Keep PathUri through the local PTY/process launch boundary.
-        let native_cwd = request
-            .cwd
-            .to_abs_path()
-            .map_err(|_| UnifiedExecError::ForeignPath {
-                path: request.cwd.clone(),
-            })?;
+        let native_cwd =
+            request
+                .cwd()
+                .to_abs_path()
+                .map_err(|_| UnifiedExecError::ForeignPath {
+                    path: request.cwd().clone(),
+                })?;
 
-        if request.command.is_empty() {
-            return Err(UnifiedExecError::MissingCommandLine);
-        }
+        let (program, args) = request
+            .program_and_args()
+            .ok_or(UnifiedExecError::MissingCommandLine)?;
         let network_proxy_restricting_sid = {
             #[cfg(target_os = "windows")]
             {
-                if request.sandbox == codex_sandboxing::SandboxType::WindowsRestrictedToken {
-                    request
+                if let Some(launch) = request.native_windows() {
+                    launch
                         .network
                         .as_ref()
                         .map(|network| {
                             network
                                 .network_proxy_restricting_sid(
-                                    request.network_environment_id.as_deref(),
+                                    launch.network_environment_id.as_deref(),
                                 )
                                 .ok_or_else(|| {
                                     UnifiedExecError::create_process(
@@ -1526,25 +1523,24 @@ impl UnifiedExecProcessManager {
             }
         };
         let windows_sandbox =
-            if request.sandbox == codex_sandboxing::SandboxType::WindowsRestrictedToken {
-                Some(codex_sandboxing::WindowsSandboxSpawnRequest {
-                    permission_profile: &request.permission_profile,
+            request
+                .native_windows()
+                .map(|launch| codex_sandboxing::WindowsSandboxSpawnRequest {
+                    permission_profile: &launch.permission_profile,
                     workspace_roots: &request.windows_sandbox_workspace_roots,
-                    windows_sandbox_level: request.windows_sandbox_level,
-                    proxy_enforced: request.network.is_some(),
+                    windows_sandbox_level: launch.windows_sandbox_level,
+                    proxy_enforced: request.has_network_proxy(),
                     network_proxy_restricting_sid: network_proxy_restricting_sid.as_deref(),
                     proxy_settings_mode: windows_sandbox_proxy_settings_mode,
                     filesystem_overrides: request.windows_sandbox_filesystem_overrides.as_ref(),
-                })
-            } else {
-                None
-            };
+                });
         let spawn_result = codex_sandboxing::spawn_process(codex_sandboxing::SpawnRequest {
-            command: &request.command,
+            program,
+            args,
             cwd: native_cwd.as_path(),
-            env: &request.env,
-            arg0: &request.arg0,
-            sandbox: request.sandbox,
+            env: request.env(),
+            arg0: request.arg0(),
+            sandbox: request.sandbox(),
             windows_sandbox,
             tty,
             stdin_open: tty,
@@ -1553,7 +1549,7 @@ impl UnifiedExecProcessManager {
         .await;
         let spawned =
             spawn_result.map_err(|err| UnifiedExecError::create_process(err.to_string()))?;
-        UnifiedExecProcess::from_spawned(spawned, request.sandbox).await
+        UnifiedExecProcess::from_spawned(spawned, request.sandbox()).await
     }
 
     #[tracing::instrument(

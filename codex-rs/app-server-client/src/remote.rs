@@ -93,6 +93,8 @@ pub enum RemoteAppServerEndpoint {
 
 #[derive(Debug, Clone)]
 pub struct RemoteAppServerConnectArgs {
+    /// This client collects fresh human decisions for managed command checkpoints.
+    pub required_human_approval: bool,
     pub endpoint: RemoteAppServerEndpoint,
     pub client_name: String,
     pub client_version: String,
@@ -114,6 +116,7 @@ impl RemoteAppServerConnectArgs {
             )])
         });
         let capabilities = InitializeCapabilities {
+            required_human_approval: self.required_human_approval,
             explicit_gateway_oauth: false,
             experimental_api: self.experimental_api,
             request_attestation: false,
@@ -243,6 +246,7 @@ pub struct RemoteAppServerClient {
 #[derive(Clone)]
 pub struct RemoteAppServerRequestHandle {
     command_tx: mpsc::Sender<RemoteClientCommand>,
+    pub(crate) platform_os: Option<String>,
 }
 
 enum SocketPeerPolicy {
@@ -699,6 +703,7 @@ impl RemoteAppServerClient {
     pub fn request_handle(&self) -> RemoteAppServerRequestHandle {
         RemoteAppServerRequestHandle {
             command_tx: self.command_tx.clone(),
+            platform_os: self.metadata.platform_os.clone(),
         }
     }
 
@@ -1350,6 +1355,7 @@ mod tests {
     #[test]
     fn verified_identity_advertises_protocol_extension() {
         let args = RemoteAppServerConnectArgs {
+            required_human_approval: false,
             endpoint: RemoteAppServerEndpoint::UnixSocket {
                 socket_path: AbsolutePathBuf::from_absolute_path(std::path::Path::new(
                     "/tmp/identity-test.sock",
@@ -1439,6 +1445,7 @@ mod tests {
                 &event_tx,
                 AppServerEvent::ServerNotification(Box::new(ServerNotification::AccountUpdated(
                     codex_app_server_protocol::AccountUpdatedNotification {
+                        reason: None,
                         auth_mode: None,
                         plan_type: None,
                     },

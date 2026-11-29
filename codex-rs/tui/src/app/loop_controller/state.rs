@@ -6,7 +6,12 @@
 //! migrating SQLite from a consumer path. Only the byte-pure timing and
 //! error helpers remain here.
 
-use chrono::TimeZone;
+use std::sync::LazyLock;
+
+use jiff::Timestamp;
+use jiff::tz::AmbiguousOffset;
+use jiff::tz::TimeZone;
+use jiff::tz::TimeZoneDatabase;
 
 pub(super) fn loop_now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -102,45 +107,77 @@ pub(super) fn next_run_at_ms(plan: &SchedulePlan<'_>, now_ms: i64) -> Option<i64
 /// Next strictly-future wall-clock HH:MM occurrence in `tz_name` (IANA).
 fn next_daily_at_ms(hhmm: &str, tz_name: &str, now_ms: i64) -> Option<i64> {
     let (hour, minute) = parse_hhmm(hhmm)?;
-    let tz: chrono_tz::Tz = tz_name.parse().ok()?;
-    let now_utc = chrono::Utc.timestamp_millis_opt(now_ms).single()?;
-    let now_local = now_utc.with_timezone(&tz);
+    let tz = parse_loop_timezone(tz_name)?;
+    let now = Timestamp::from_millisecond(now_ms).ok()?;
+    let mut day = now.to_zoned(tz.clone()).date();
     // At most one DST gap per calendar day can swallow the requested time,
     // so a bounded 0..=2-day search always finds the next occurrence.
-    for day_offset in 0..=2i64 {
-        let date = now_local.date_naive() + chrono::Duration::days(day_offset);
-        let Some(naive) = date.and_hms_opt(hour, minute, 0) else {
-            continue;
-        };
-        match tz.from_local_datetime(&naive) {
-            chrono::MappedLocalTime::Single(instant) => {
-                if instant.timestamp_millis() > now_ms {
-                    return Some(instant.timestamp_millis());
+    for _ in 0..=2 {
+        let wall = day.at(hour, minute, 0, 0);
+        match tz.to_ambiguous_timestamp(wall).offset() {
+            AmbiguousOffset::Unambiguous { offset } => {
+                // An out-of-range conversion skips this day; it never panics.
+                if let Ok(instant) = offset.to_timestamp(wall)
+                    && instant.as_millisecond() > now_ms
+                {
+                    return Some(instant.as_millisecond());
                 }
             }
             // DST fold: try both instants in chronological order. If `now`
             // is exactly the first occurrence, the second occurrence is the
             // next valid instant on the same wall-clock day.
-            chrono::MappedLocalTime::Ambiguous(first, second) => {
-                for instant in [first, second] {
-                    if instant.timestamp_millis() > now_ms {
-                        return Some(instant.timestamp_millis());
+            AmbiguousOffset::Fold { before, after } => {
+                for offset in [before, after] {
+                    if let Ok(instant) = offset.to_timestamp(wall)
+                        && instant.as_millisecond() > now_ms
+                    {
+                        return Some(instant.as_millisecond());
                     }
                 }
             }
             // DST gap: the wall-clock time does not exist on this day; the
             // next occurrence is the same HH:MM on the following day.
-            chrono::MappedLocalTime::None => continue,
+            AmbiguousOffset::Gap { .. } => {}
         }
+        // Extreme civil dates overflow instead of panicking: the schedule
+        // simply disarms.
+        day = day.tomorrow().ok()?;
     }
     None
 }
 
-fn parse_hhmm(hhmm: &str) -> Option<(u32, u32)> {
+/// The embedded time zone database, resolved once per process. Resolving
+/// against the platform zoneinfo (the global `TimeZone::get` database)
+/// would read the host's disk and change behavior per node; the bundled
+/// database is the same everywhere, including Android/Termux builds.
+static BUNDLED_TZ_DB: LazyLock<TimeZoneDatabase> = LazyLock::new(TimeZoneDatabase::bundled);
+
+/// chrono-tz accepted only its closed, case-sensitive list of IANA names.
+/// The replacement lookup is case-insensitive and understands POSIX TZ
+/// strings and absolute paths, so keep the old surface: resolve against the
+/// embedded database only and reject everything that is not the canonical
+/// IANA spelling.
+fn parse_loop_timezone(name: &str) -> Option<TimeZone> {
+    if name.is_empty() || name.starts_with('/') {
+        return None;
+    }
+    if !name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'+' | b'/'))
+    {
+        return None;
+    }
+    let tz = BUNDLED_TZ_DB.get(name).ok()?;
+    (tz.iana_name() == Some(name)).then_some(tz)
+}
+
+fn parse_hhmm(hhmm: &str) -> Option<(i8, i8)> {
     let (hour, minute) = hhmm.trim().split_once(':')?;
-    let hour: u32 = hour.trim().parse().ok()?;
-    let minute: u32 = minute.trim().parse().ok()?;
-    (hour < 24 && minute < 60).then_some((hour, minute))
+    // Parse as i32 and range-check so the accepted surface matches the old u32
+    // parse: leading '+' is allowed, negatives and out-of-range values are not.
+    let hour: i32 = hour.trim().parse().ok()?;
+    let minute: i32 = minute.trim().parse().ok()?;
+    ((0..24).contains(&hour) && (0..60).contains(&minute)).then_some((hour as i8, minute as i8))
 }
 
 #[cfg(test)]
@@ -167,6 +204,48 @@ mod tests {
     fn interval_keeps_today_now_plus_interval() {
         let plan = plan("interval", 90, None, None, None);
         assert_eq!(next_run_at_ms(&plan, 1_000), Some(91_000));
+    }
+
+    #[test]
+    fn at_rule_change_without_clock_change_is_not_a_fold() {
+        // On 2023-10-29 01:00Z Nuuk moves to "-02/-01" without moving the clock,
+        // so 23:30 local on 2023-10-28 exists once, at 01:30Z, and is not a fold.
+        let plan = plan("at", 60, Some("23:30"), Some("America/Nuuk"), None);
+        assert_eq!(
+            next_run_at_ms(&plan, 1_698_537_600_000),
+            Some(1_698_543_000_000)
+        );
+    }
+
+    #[test]
+    fn at_before_fold_picks_the_first_instant() {
+        // 2026-10-24 22:00Z is 00:00 local on 2026-10-25, before the 02:30 fold;
+        // the first valid instant is 00:30Z, the pre-fold occurrence.
+        let plan = plan("at", 60, Some("02:30"), Some("Europe/Rome"), None);
+        assert_eq!(
+            next_run_at_ms(&plan, 1_792_879_200_000),
+            Some(1_792_888_200_000)
+        );
+    }
+
+    #[test]
+    fn at_gap_tomorrow_reaches_the_third_day() {
+        // 2026-03-28 12:00Z: today's 02:30 is already past and tomorrow's falls in
+        // the DST gap, so the next occurrence is the following day, 00:30Z.
+        let plan = plan("at", 60, Some("02:30"), Some("Europe/Rome"), None);
+        assert_eq!(
+            next_run_at_ms(&plan, 1_774_699_200_000),
+            Some(1_774_830_600_000)
+        );
+    }
+
+    #[test]
+    fn parse_hhmm_keeps_the_u32_sign_and_range_surface() {
+        assert_eq!(parse_hhmm("-1:30"), None);
+        assert_eq!(parse_hhmm("09:-5"), None);
+        assert_eq!(parse_hhmm("+9:00"), Some((9, 0)));
+        assert_eq!(parse_hhmm("24:00"), None);
+        assert_eq!(parse_hhmm("09:60"), None);
     }
 
     #[test]
@@ -218,6 +297,116 @@ mod tests {
             next_run_at_ms(
                 &plan("at", 60, Some("25:00"), Some("Europe/Rome"), None),
                 1_000
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn at_resolves_in_new_york() {
+        // 2026-09-03 22:00Z = 18:00 EDT; the next 09:00 New York occurrence
+        // is 2026-09-04 09:00 EDT = 13:00Z.
+        let plan = plan("at", 60, Some("09:00"), Some("America/New_York"), None);
+        assert_eq!(
+            next_run_at_ms(&plan, 1_788_472_800_000),
+            Some(1_788_526_800_000)
+        );
+    }
+
+    #[test]
+    fn at_half_hour_fold_in_lord_howe_picks_the_second_instant() {
+        // Lord Howe shifts DST by 30 minutes. 2026-04-05 01:45 local is in
+        // the fold: the first instant is 14:45Z (+11), the second is 15:15Z
+        // (+10:30). `now` is exactly the first instant, so the next
+        // occurrence is the second one on the same wall-clock day.
+        let plan = plan("at", 60, Some("01:45"), Some("Australia/Lord_Howe"), None);
+        assert_eq!(
+            next_run_at_ms(&plan, 1_775_313_900_000),
+            Some(1_775_315_700_000)
+        );
+    }
+
+    #[test]
+    fn at_half_hour_gap_in_lord_howe_skips_to_the_next_day() {
+        // 2026-10-04 02:15 local does not exist (02:00 AEST jumps straight
+        // to 02:30 AEDT). With now = 2026-10-03 15:00Z, the next 02:15 is
+        // on 2026-10-05 AEDT (+11) = 2026-10-04 15:15Z.
+        let plan = plan("at", 60, Some("02:15"), Some("Australia/Lord_Howe"), None);
+        assert_eq!(
+            next_run_at_ms(&plan, 1_791_039_600_000),
+            Some(1_791_126_900_000)
+        );
+    }
+
+    #[test]
+    fn at_accepts_utc_and_legacy_aliases() {
+        // The previous tz database accepted the closed IANA list including
+        // its legacy links; the embedded database keeps them available.
+        let utc = plan("at", 60, Some("09:00"), Some("UTC"), None);
+        assert_eq!(
+            next_run_at_ms(&utc, 1_788_422_400_000),
+            Some(1_788_426_000_000)
+        );
+        let etc_utc = plan("at", 60, Some("09:00"), Some("Etc/UTC"), None);
+        assert_eq!(
+            next_run_at_ms(&etc_utc, 1_788_422_400_000),
+            Some(1_788_426_000_000)
+        );
+        // US/Eastern links to America/New_York: 09:00 EDT = 13:00Z.
+        let eastern = plan("at", 60, Some("09:00"), Some("US/Eastern"), None);
+        assert_eq!(
+            next_run_at_ms(&eastern, 1_788_472_800_000),
+            Some(1_788_526_800_000)
+        );
+    }
+
+    #[test]
+    fn at_rejects_non_canonical_zone_spellings() {
+        // The previous tz database accepted only exact IANA spellings. The
+        // replacement lookup is case-insensitive and understands POSIX TZ
+        // strings and absolute paths, and the platform zoneinfo also carries
+        // the right/ and posix/ variants, so the loop keeps refusing
+        // everything that is not the canonical embedded spelling.
+        for tz in [
+            "europe/rome",
+            "<+03>-3",
+            "/usr/share/zoneinfo/Europe/Rome",
+            "right/Europe/Rome",
+            "posix/Europe/Rome",
+            "localtime",
+            "Etc/Unknown",
+        ] {
+            assert_eq!(
+                next_run_at_ms(&plan("at", 60, Some("09:00"), Some(tz), None), 1_000),
+                None,
+                "tz {tz} must not arm the loop"
+            );
+        }
+    }
+
+    #[test]
+    fn at_now_outside_the_timestamp_range_disarms() {
+        // Past the maximum representable timestamp: there is nothing to
+        // schedule, so the plan disarms.
+        assert_eq!(
+            next_run_at_ms(
+                &plan("at", 60, Some("23:30"), Some("UTC"), None),
+                253_402_300_799_000
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn at_last_representable_day_disarms_instead_of_panicking() {
+        // 9999-12-30 21:00Z: today's 20:00 is already past, tomorrow's
+        // 20:00 no longer fits the timestamp range, and the day after
+        // overflows the civil date range: the bounded search must disarm
+        // with None instead of panicking.
+        assert_eq!(
+            next_run_at_ms(
+                &plan("at", 60, Some("20:00"), Some("UTC"), None),
+                253_402_203_600_000
             ),
             None
         );

@@ -1388,6 +1388,12 @@ async fn readiness_waits_for_a_slow_managed_daemon() {
     backend.start().await.unwrap();
 
     tokio::time::pause();
+    // The process is alive but has no listening socket throughout the first deadline.
+    let error = daemon.wait_until_ready().await.unwrap_err();
+    assert_eq!(
+        crate::telemetry::StartError::from(error).failure_reason(),
+        "readiness_timeout"
+    );
     let (ready, listener) = tokio::join!(daemon.wait_until_ready(), async {
         // Model a cold start that takes longer than the old Linux readiness deadline.
         tokio::time::sleep(Duration::from_secs(15)).await;
@@ -1450,7 +1456,7 @@ async fn daemon_start_and_restart_preserve_launch_features() {
         tokio::select! {
             result = &mut start_task => {
                 started_result = Some(match result {
-                    Ok(joined) => joined.map_err(|error| format!("daemon start failed: {error:#}")),
+                    Ok(joined) => joined.map_err(|error| format!("daemon start failed: {error:?}")),
                     Err(join_error) => Err(format!("start task panicking: {join_error}")),
                 });
                 control_result = Some(control.await);
@@ -1468,7 +1474,7 @@ async fn daemon_start_and_restart_preserve_launch_features() {
                     Ok(joined) => joined
                         .map_err(|error| format!("start task join: {error}"))
                         .and_then(|joined| {
-                            joined.map_err(|error| format!("daemon start failed: {error:#}"))
+                            joined.map_err(|error| format!("daemon start failed: {error:?}"))
                         }),
                     Err(_) => {
                         start_task.abort();
@@ -1477,7 +1483,7 @@ async fn daemon_start_and_restart_preserve_launch_features() {
                             .map_err(|error| format!("start task join: {error}"))
                             .and_then(|joined| {
                                 joined.map_err(|error| {
-                                    format!("daemon start failed: {error:#}")
+                                    format!("daemon start failed: {error:?}")
                                 })
                             })
                     }
@@ -1524,7 +1530,7 @@ async fn daemon_start_and_restart_preserve_launch_features() {
                     false,
                 )]))
                 .await
-                .map_err(|error| format!("reuse start failed: {error:#}"))?;
+                .map_err(|error| format!("reuse start failed: {error:?}"))?;
             if reused.status != crate::LifecycleStatus::AlreadyRunning {
                 return Err(format!("stato di riuso inatteso: {:?}", reused.status));
             }

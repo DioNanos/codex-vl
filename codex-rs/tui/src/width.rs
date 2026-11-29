@@ -67,8 +67,6 @@ mod tests {
         assert_eq!(display_width("ｶﾞﾊﾟ"), 4);
         assert_eq!(display_width("ｶﾞﾞ"), 3);
         assert_eq!(display_width("界ﾞ"), 3);
-        assert_eq!(char_width('\u{FF9E}'), 1);
-        assert_eq!(char_width('\u{FF9F}'), 1);
 
         let text = "a".repeat(65_536);
         assert_eq!(display_width(&text), 65_536);

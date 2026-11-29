@@ -1,11 +1,11 @@
 ---
 source: tui/src/status/tests.rs
-assertion_line: 798
+assertion_line: 818
 expression: rendered
 ---
 /status
 
-  >_ OpenAI Codex (v0.166.0)
+  >_ OpenAI Codex (v0.171.0)
 
   Model:           gpt-5.6-sol (reasoning none, summaries auto)
   Model provider:  server-ollama

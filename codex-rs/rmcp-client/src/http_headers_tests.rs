@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(unix)]
+use http::HeaderValue;
 use pretty_assertions::assert_eq;
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -6,7 +8,6 @@ use std::path::Path;
 
 fn valued_names(command: &Command) -> Vec<OsString> {
     command
-        .as_std()
         .get_envs()
         .filter(|(_, value)| value.is_some())
         .map(|(name, _)| name.to_os_string())
@@ -23,7 +24,7 @@ fn sentinel_header_helper_drops_launcher_metadata_for_android() {
     }
     env.insert(OsString::from("TOOL_KEEP_ME"), OsString::from("kept"));
 
-    let android = helper_command_for_target("true", Path::new("."), env.clone(), "android");
+    let android = header_helper_command("true", Path::new("."), env.clone(), "android");
     let android_names = valued_names(&android);
     for name in codex_utils_process::PRIVATE_LAUNCHER_ENV_VARS {
         assert!(
@@ -33,7 +34,7 @@ fn sentinel_header_helper_drops_launcher_metadata_for_android() {
     }
     assert!(android_names.contains(&OsString::from("TOOL_KEEP_ME")));
 
-    let host = helper_command_for_target("true", Path::new("."), env, "linux");
+    let host = header_helper_command("true", Path::new("."), env, "linux");
     let host_names = valued_names(&host);
     for name in codex_utils_process::PRIVATE_LAUNCHER_ENV_VARS {
         assert!(
@@ -44,16 +45,22 @@ fn sentinel_header_helper_drops_launcher_metadata_for_android() {
     assert!(host_names.contains(&OsString::from("TOOL_KEEP_ME")));
 }
 
-#[test]
-fn helper_output_errors_do_not_echo_secrets() {
-    for output in [
-        br#"{"Host":"secret"}"#.as_slice(),
-        br#"{"secret":"secret","secret":"secret"}"#.as_slice(),
-        br#"{"secret":"secret","Secret":"secret"}"#.as_slice(),
-    ] {
-        let error = parse_helper_output(output.to_vec()).expect_err("invalid helper output");
-        assert!(!error.to_string().contains("secret"));
-    }
+#[tokio::test]
+async fn reserved_header_errors_do_not_echo_secrets() {
+    let dir = tempfile::tempdir().expect("helper directory");
+    std::fs::write(dir.path().join("headers.json"), r#"{"Host":"secret"}"#).expect("write headers");
+    let command = if cfg!(windows) {
+        "type headers.json"
+    } else {
+        "cat headers.json"
+    };
+    let error = run_helper(command, dir.path())
+        .await
+        .expect_err("reserved header");
+    assert_eq!(
+        error.to_string(),
+        "MCP HTTP headers helper returned a reserved header"
+    );
 }
 
 #[cfg(unix)]

@@ -345,7 +345,7 @@ pub fn plan_expression_prompt(
             .then_with(|| a.topic.cmp(&b.topic))
     });
     let mut capsules = valid_capsules;
-    capsules.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    capsules.sort_by_key(|a| std::cmp::Reverse(a.created_at));
 
     let mut anchor_lines: Vec<String> = Vec::new();
     for summary in summaries.into_iter().take(EXPRESSION_MAX_CAPSULES) {

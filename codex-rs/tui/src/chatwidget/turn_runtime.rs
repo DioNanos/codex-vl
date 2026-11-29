@@ -44,7 +44,7 @@ impl ChatWidget {
     /// both the agent turn lifecycle and MCP startup lifecycle.
     pub(super) fn update_task_running_state(&mut self) {
         self.bottom_pane.set_task_running(
-            self.turn_lifecycle.agent_turn_running
+            self.turn_lifecycle.is_running_or_admitted()
                 || self.review.is_review_mode
                 || self.mcp_startup_status.is_some(),
         );
@@ -159,27 +159,21 @@ impl ChatWidget {
         });
         // For desktop notifications: prefer the notification payload, fall back to
         // the item-level copy source if present, otherwise send an empty string.
+        let committed = self.transcript.committed_turn_response.take();
+        // codex-vl (Memory V2 Step 3 / P0.1): the Vivling turn capsule summarizes the
+        // same source as the desktop notification payload — the final message, else
+        // the committed turn response — so it is read here, before `committed` is moved.
+        let copy_source_summary = compute_vivling_turn_summary(
+            sanitized_last_agent_message.as_deref(),
+            committed.as_ref().map(|(_, text)| text.as_str()),
+            committed.is_some(),
+        );
         let notification_response = sanitized_last_agent_message
             .as_ref()
             .filter(|message| !message.is_empty())
             .cloned()
-            .or_else(|| {
-                if self.transcript.saw_copy_source_this_turn {
-                    self.transcript.last_agent_markdown.clone()
-                } else {
-                    None
-                }
-            })
+            .or_else(|| committed.map(|(_, text)| text))
             .unwrap_or_default();
-        // Memory V2 Step 3 / P0.1: compute the summary once, BEFORE the
-        // `saw_copy_source_this_turn` reset below, and reuse it for both
-        // the desktop notification payload and the Vivling turn capsule.
-        let copy_source_summary = compute_vivling_turn_summary(
-            sanitized_last_agent_message.as_deref(),
-            self.transcript.last_agent_markdown.as_deref(),
-            self.transcript.saw_copy_source_this_turn,
-        );
-        self.transcript.saw_copy_source_this_turn = false;
         // If a stream is currently active, finalize it.
         self.flush_answer_and_plan_streams();
         self.flush_interrupt_activity();
@@ -352,6 +346,12 @@ impl ChatWidget {
         }
 
         None
+    }
+
+    pub(crate) fn has_unsent_input(&self) -> bool {
+        !self.composer_is_empty()
+            || self.pending_image_submission.is_some()
+            || self.has_queued_follow_up_messages()
     }
 
     pub(crate) fn has_queued_follow_up_messages(&self) -> bool {
@@ -703,17 +703,20 @@ impl ChatWidget {
     }
 }
 
+/// Summary of a finished turn for the Vivling capsule: the final agent
+/// message, else the committed turn response, else nothing. The same source
+/// as the desktop notification payload.
 fn compute_vivling_turn_summary(
     sanitized_last_agent_message: Option<&str>,
-    transcript_last_agent_markdown: Option<&str>,
-    saw_copy_source_this_turn: bool,
+    committed_turn_response: Option<&str>,
+    has_committed_turn_response: bool,
 ) -> Option<String> {
     sanitized_last_agent_message
         .filter(|message| !message.is_empty())
         .map(str::to_string)
         .or_else(|| {
-            if saw_copy_source_this_turn {
-                transcript_last_agent_markdown
+            if has_committed_turn_response {
+                committed_turn_response
                     .filter(|message| !message.is_empty())
                     .map(str::to_string)
             } else {
@@ -727,11 +730,29 @@ mod vivling_turn_summary_tests {
     use super::compute_vivling_turn_summary;
 
     #[test]
+    fn falls_back_to_the_committed_turn_response_when_the_final_message_is_empty() {
+        for final_message in [None, Some("")] {
+            let got = compute_vivling_turn_summary(
+                final_message,
+                Some("committed response"),
+                /*has_committed_turn_response*/ true,
+            );
+            assert_eq!(got.as_deref(), Some("committed response"));
+        }
+        let got = compute_vivling_turn_summary(
+            Some(""),
+            Some("committed response"),
+            /*has_committed_turn_response*/ false,
+        );
+        assert!(got.is_none(), "expected None, got {got:?}");
+    }
+
+    #[test]
     fn uses_transcript_when_notification_none_and_saw_copy_source() {
         let got = compute_vivling_turn_summary(
             None,
             Some("review delle migrazioni"),
-            /*saw_copy_source_this_turn*/ true,
+            /*has_committed_turn_response*/ true,
         );
         assert_eq!(got.as_deref(), Some("review delle migrazioni"));
     }
@@ -741,7 +762,7 @@ mod vivling_turn_summary_tests {
         let got = compute_vivling_turn_summary(
             None,
             Some("residual content from previous turn"),
-            /*saw_copy_source_this_turn*/ false,
+            /*has_committed_turn_response*/ false,
         );
         assert!(got.is_none(), "expected None, got {got:?}");
     }
@@ -751,7 +772,7 @@ mod vivling_turn_summary_tests {
         let got = compute_vivling_turn_summary(
             Some("from notification"),
             Some("ignored transcript content"),
-            /*saw_copy_source_this_turn*/ true,
+            /*has_committed_turn_response*/ true,
         );
         assert_eq!(got.as_deref(), Some("from notification"));
     }
@@ -761,7 +782,7 @@ mod vivling_turn_summary_tests {
         let got = compute_vivling_turn_summary(
             Some(""),
             Some("real transcript markdown"),
-            /*saw_copy_source_this_turn*/ true,
+            /*has_committed_turn_response*/ true,
         );
         assert_eq!(got.as_deref(), Some("real transcript markdown"));
     }

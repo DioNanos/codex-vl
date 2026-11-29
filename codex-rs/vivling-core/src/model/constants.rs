@@ -4,6 +4,7 @@
 ///   - `crt_brain_mode: VivlingExpressionMode` (tri-state Default/On/Off)
 ///   - `daily_llm_*` counters + `daily_llm_day_key`
 ///   - `last_llm_dispatch_at`
+///
 /// V9 (and transitively V8) JSON loads unchanged into a V10 binary
 /// because every new field has an explicit default. The save path
 /// (Step 1.C/2.B) records a one-shot `.v9.bak` snapshot the first time

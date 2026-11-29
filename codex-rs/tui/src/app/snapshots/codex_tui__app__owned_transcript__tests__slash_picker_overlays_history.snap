@@ -1,6 +1,5 @@
 ---
 source: tui/src/app/owned_transcript_tests.rs
-assertion_line: 1038
 expression: open_text
 ---
 Transcript row 30: content behind the menu
@@ -10,8 +9,8 @@ Transcript row 33: content behind the menu
 › /model     choose what model and reasoning effort to use
   /memories  configure memory use and generation
   /mention   mention a file
-  /mcp       list MCP tools; use /mcp verbose, /mcp login <name>, or /mcp reload
-             to refresh
+  /mcp       list MCP tools; /mcp verbose, login <name> [--environment <id>], or
+             reload
 
 › /m
 

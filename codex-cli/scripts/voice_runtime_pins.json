@@ -10,24 +10,24 @@
     "Digests are the ones published in the upstream release SHA256SUMS file and are",
     "verified before any archive is extracted."
   ],
-  "release": "rust-v0.162.1",
+  "release": "rust-v0.171.0",
   "repository": "openai/codex",
-  "urlTemplate": "https://github.com/openai/codex/releases/download/rust-v0.162.1/{asset}",
+  "urlTemplate": "https://github.com/openai/codex/releases/download/rust-v0.171.0/{asset}",
   "voicePath": "codex-resources/voice",
   "assets": {
     "x86_64-unknown-linux-musl": {
       "asset": "codex-package-x86_64-unknown-linux-musl.tar.gz",
-      "sha256": "a676f5722aae0d86cbe3764332f08eab1fdd89dc0a300b3ad4ffbf48611fa3e3",
+      "sha256": "8391d67757496bfd14893eca6cbf0c96994bf2627566ff1f018f70600c9ef6b3",
       "voiceTarget": "x86_64-unknown-linux-gnu"
     },
     "aarch64-unknown-linux-musl": {
       "asset": "codex-package-aarch64-unknown-linux-musl.tar.gz",
-      "sha256": "53a9ce0b94beb27a63fdeb2f7704d95199e17b3898aa33b60461a1a93ac0d88b",
+      "sha256": "d8c43bee6cf11b01eb18b95f4d7961092bc40228180808859e70dabb7784c1c9",
       "voiceTarget": "aarch64-unknown-linux-gnu"
     },
     "aarch64-apple-darwin": {
       "asset": "codex-package-aarch64-apple-darwin.tar.gz",
-      "sha256": "88e37ccddf5a0f4ea9dc1be13c66a2a94f9c2d1a04f3ace9053d71b3939e885d",
+      "sha256": "58c88032ec446e72922d911d8f03773102da20c16a6059cf21f6744bce57f210",
       "voiceTarget": "aarch64-apple-darwin"
     }
   },

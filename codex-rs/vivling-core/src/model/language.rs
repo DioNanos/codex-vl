@@ -120,7 +120,7 @@ pub fn detect_language_code(text: &str) -> Option<&'static str> {
     if scores.is_empty() {
         return None;
     }
-    scores.sort_by(|a, b| b.1.cmp(&a.1));
+    scores.sort_by_key(|a| std::cmp::Reverse(a.1));
 
     let (top_lang, top_score) = scores[0];
     // Tie at the top is ambiguous: stay silent.
@@ -219,7 +219,7 @@ impl VivlingLanguageState {
         if counts.is_empty() {
             return;
         }
-        counts.sort_by(|a, b| b.1.cmp(&a.1));
+        counts.sort_by_key(|a| std::cmp::Reverse(a.1));
         if counts.len() > 1 && counts[0].1 == counts[1].1 {
             // Tie: do not flap, leave the previous verdict in place.
             return;
@@ -365,16 +365,20 @@ mod tests {
 
     #[test]
     fn effective_language_override_wins() {
-        let mut state = VivlingLanguageState::default();
-        state.language_override = Some("es".to_string());
-        state.detected_language = "it".to_string();
+        let state = VivlingLanguageState {
+            language_override: Some("es".to_string()),
+            detected_language: "it".to_string(),
+            ..Default::default()
+        };
         assert_eq!(state.effective_language(Some("en_US.UTF-8")), "es");
     }
 
     #[test]
     fn effective_language_detected_wins_over_lang() {
-        let mut state = VivlingLanguageState::default();
-        state.detected_language = "it".to_string();
+        let state = VivlingLanguageState {
+            detected_language: "it".to_string(),
+            ..Default::default()
+        };
         assert_eq!(state.effective_language(Some("en_US.UTF-8")), "it");
     }
 
@@ -407,8 +411,10 @@ mod tests {
 
     #[test]
     fn refresh_detected_language_preserves_previous_on_tie() {
-        let mut state = VivlingLanguageState::default();
-        state.detected_language = "it".to_string();
+        let mut state = VivlingLanguageState {
+            detected_language: "it".to_string(),
+            ..Default::default()
+        };
         let now = Utc::now();
         state.record_sample(now, "ciao come stai oggi?");
         state.record_sample(now, "hello how are you today?");
@@ -419,8 +425,10 @@ mod tests {
 
     #[test]
     fn strict_mode_freezes_first_detected_language() {
-        let mut state = VivlingLanguageState::default();
-        state.language_mode = VivlingLanguageMode::Strict;
+        let mut state = VivlingLanguageState {
+            language_mode: VivlingLanguageMode::Strict,
+            ..Default::default()
+        };
         let now = Utc::now();
 
         state.record_sample(now, "ciao come stai oggi?");

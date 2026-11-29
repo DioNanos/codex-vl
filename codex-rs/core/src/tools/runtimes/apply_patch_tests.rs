@@ -22,6 +22,7 @@ use codex_protocol::protocol::GranularApprovalConfig;
 use codex_protocol::protocol::TurnEnvironmentSelection;
 use codex_protocol::sandbox::SandboxOverride;
 use codex_sandboxing::SandboxManager;
+use codex_sandboxing::SandboxSelection;
 use codex_sandboxing::SandboxType;
 use codex_sandboxing::is_likely_executor_managed_sandbox_denied;
 use codex_sandboxing::policy_transforms::effective_file_system_sandbox_policy;
@@ -252,7 +253,7 @@ async fn file_system_sandbox_context_preserves_executor_workspace_permissions() 
     let sandbox_policy_cwd = PathUri::from_abs_path(&path);
     let attempt = SandboxAttempt {
         sandbox_override: SandboxOverride::NoOverride,
-        sandbox: SandboxType::MacosSeatbelt,
+        local_selection: SandboxSelection::Explicit(SandboxType::MacosSeatbelt),
         sandbox_requested: true,
         permissions: &permissions,
         exec_server_permissions: &exec_server_permissions,
@@ -320,7 +321,7 @@ async fn file_system_sandbox_context_respects_sandbox_request() {
     let sandbox_policy_cwd = PathUri::from_abs_path(&path);
     let attempt = SandboxAttempt {
         sandbox_override: SandboxOverride::NoOverride,
-        sandbox: SandboxType::None,
+        local_selection: SandboxSelection::Explicit(SandboxType::None),
         sandbox_requested: false,
         permissions: &permissions,
         exec_server_permissions: &permissions,
@@ -435,7 +436,7 @@ async fn approved_apply_patch_on_sandboxless_platform_executes_without_fs_sandbo
     let cwd_uri = PathUri::from_abs_path(&path);
     let attempt = SandboxAttempt {
         sandbox_override: SandboxOverride::BypassSandboxFirstAttempt,
-        sandbox: SandboxType::None,
+        local_selection: SandboxSelection::Explicit(SandboxType::None),
         sandbox_requested: false,
         permissions: &permissions,
         exec_server_permissions: &permissions,
@@ -505,7 +506,7 @@ fn r2_unrelated_failure_after_bypass_is_not_a_sandbox_denial() {
     let cwd_uri = PathUri::from_abs_path(&cwd);
     let attempt = SandboxAttempt {
         sandbox_override: SandboxOverride::BypassSandboxFirstAttempt,
-        sandbox: SandboxType::None,
+        local_selection: SandboxSelection::Explicit(SandboxType::None),
         sandbox_requested: false,
         permissions: &permissions,
         exec_server_permissions: &permissions,
@@ -527,7 +528,10 @@ fn r2_unrelated_failure_after_bypass_is_not_a_sandbox_denial() {
     // path that retries) never runs.
     assert!(
         !super::classify_post_run_failure_as_sandbox_denial(
-            &attempt, /*failed*/ true, &output
+            &attempt,
+            SandboxType::None,
+            /*failed*/ true,
+            &output
         ),
         "R2: an unrelated failure after an approved bypass must not be classified as a sandbox denial"
     );

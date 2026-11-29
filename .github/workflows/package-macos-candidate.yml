@@ -23,6 +23,9 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+
 jobs:
   voice-darwin-arm64:
     name: Build macOS voice runtime
@@ -169,7 +172,10 @@ jobs:
             echo "macOS ripgrep manifest carries no macos-aarch64 digest" >&2
             exit 1
           fi
-          for needle in "codex-path/rg" "provisionRipgrep" "verifyPackageLayout" "rg-manifest"; do
+          # The postinstall compiles the CLI on the user's Mac: it must stamp
+          # it with the package build commit, the one the shipped helper
+          # handshakes on.
+          for needle in "codex-path/rg" "provisionRipgrep" "verifyPackageLayout" "rg-manifest" "STABLE_GIT_COMMIT"; do
             if ! grep -qF -- "${needle}" "${RUNNER_TEMP}/postinstall_darwin_build.js"; then
               echo "macOS postinstall does not reference ${needle}" >&2
               exit 1

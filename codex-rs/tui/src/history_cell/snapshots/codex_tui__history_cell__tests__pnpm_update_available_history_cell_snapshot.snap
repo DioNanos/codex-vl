@@ -1,10 +1,10 @@
 ---
 source: tui/src/history_cell/tests.rs
-assertion_line: 1397
+assertion_line: 1444
 expression: rendered
 ---
 ╭──────────────────────────────────────────────────────╮
-│ ✨ Update available! 0.166.0 -> 9.9.9                │
+│ ✨ Update available! 0.171.0 -> 9.9.9                │
 │ Run pnpm add -g @mmmbuto/codex-vl to update.         │
 │                                                      │
 │ See full release notes:                              │

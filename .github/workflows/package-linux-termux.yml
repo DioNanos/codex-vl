@@ -128,6 +128,11 @@ jobs:
           fi
           export CODEX_BWRAP_SHA256="$(sha256sum "$bwrap_path" | awk '{print $1}')"
           echo "bwrap sha256=${CODEX_BWRAP_SHA256}"
+          # The CLI must carry the same build commit as the voice helper built
+          # in a later step: the control protocol handshakes on it and rejects
+          # a CLI compiled without the stamp. Same value as the helper's
+          # --build-commit.
+          export STABLE_GIT_COMMIT="$(git rev-parse HEAD)"
           cargo build --manifest-path codex-rs/Cargo.toml --target x86_64-unknown-linux-musl --release -p codex-cli -p codex-code-mode-host
           host_path="codex-rs/target/x86_64-unknown-linux-musl/release/codex-code-mode-host"
           if [ ! -f "$host_path" ]; then
@@ -376,6 +381,10 @@ jobs:
           if [ -z "$builtins" ]; then echo "clang_rt builtins for aarch64-android not found under NDK" >&2; exit 1; fi
           echo "linking compiler-rt builtins: $builtins"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-Clink-arg=-lc++_shared -Clink-arg=-Wl,-rpath,\$ORIGIN -Clink-arg=$builtins --remap-path-prefix=${GITHUB_WORKSPACE}=/codex-vl --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=${CARGO_TARGET_DIR}=/target"
+          # No voice helper ships in this package, but the build commit is what
+          # identifies the build: without the stamp the CLI reports the
+          # placeholder. Same value as the other packaging jobs pass on.
+          export STABLE_GIT_COMMIT="$(git rev-parse HEAD)"
           cargo build --manifest-path codex-rs/Cargo.toml --target aarch64-linux-android --release -p codex-cli -p codex-code-mode-host
           host_path="codex-rs/target/aarch64-linux-android/release/codex-code-mode-host"
           if [ ! -f "$host_path" ]; then

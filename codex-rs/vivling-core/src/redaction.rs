@@ -23,7 +23,8 @@ struct Rule {
 impl Rule {
     fn new(pattern: &str, marker: &'static str) -> Self {
         Self {
-            regex: Regex::new(pattern).expect("redaction regex must compile"),
+            regex: Regex::new(pattern)
+                .unwrap_or_else(|e| panic!("redaction regex must compile: {e:?}")),
             marker,
         }
     }
@@ -120,8 +121,9 @@ pub fn redact_secrets(input: &str) -> String {
 /// commit hashes are common in legitimate context and their alphabet
 /// caps entropy at log2(16) = 4 bits/char.
 fn high_entropy_sweep(input: &str) -> String {
-    static TOKEN: Lazy<Regex> =
-        Lazy::new(|| Regex::new(r"[A-Za-z0-9+/=_-]{40,}").expect("token regex"));
+    static TOKEN: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(r"[A-Za-z0-9+/=_-]{40,}").unwrap_or_else(|e| panic!("token regex: {e:?}"))
+    });
     TOKEN
         .replace_all(input, |caps: &regex::Captures<'_>| {
             let token = &caps[0];
@@ -181,7 +183,7 @@ pub fn redacted_semantic_text(raw: &str) -> Option<String> {
         return None;
     }
     let without_markers = strip_redaction_markers(&redacted);
-    if without_markers.chars().any(|c| c.is_alphanumeric()) {
+    if without_markers.chars().any(char::is_alphanumeric) {
         Some(redacted)
     } else {
         None

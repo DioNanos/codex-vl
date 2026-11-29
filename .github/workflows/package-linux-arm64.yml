@@ -143,6 +143,11 @@ jobs:
           fi
           export CODEX_BWRAP_SHA256="$(sha256sum "$bwrap_path" | awk '{print $1}')"
           echo "bwrap sha256=${CODEX_BWRAP_SHA256}"
+          # The CLI must carry the same build commit as the voice helper built
+          # in a later step: the control protocol handshakes on it and rejects
+          # a CLI compiled without the stamp. Same value as the helper's
+          # --build-commit.
+          export STABLE_GIT_COMMIT="$(git rev-parse HEAD)"
           cargo build --manifest-path codex-rs/Cargo.toml --target aarch64-unknown-linux-musl --release -p codex-cli -p codex-code-mode-host
           host_path="codex-rs/target/aarch64-unknown-linux-musl/release/codex-code-mode-host"
           if [ ! -f "$host_path" ]; then

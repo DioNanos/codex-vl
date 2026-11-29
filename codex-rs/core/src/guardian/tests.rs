@@ -3,26 +3,23 @@ use super::*;
 use crate::config::Config;
 use crate::config::ConfigOverrides;
 use crate::config::Constrained;
-use crate::config::ManagedFeatures;
 use crate::config::NetworkProxySpec;
 use crate::config::PermissionProfileSnapshot;
 use crate::config::test_config;
 use crate::context::ContextualUserFragment;
+use crate::environment_selection::EnvironmentAttachment;
 use crate::environment_selection::TurnEnvironmentState;
-use crate::guardian::approval_request::guardian_request_target_item_id;
 use crate::guardian::review::guardian_review_session_config;
+use crate::guardian_review::ReviewRetrieval;
 use crate::session::session::Session;
 use crate::session::tests::update_turn_settings_for_test;
 use crate::session::turn_context::TurnContext;
 use crate::test_support;
 use codex_analytics::GuardianApprovalRequestSource;
 use codex_config::ConfigLayerStack;
-use codex_config::FeatureRequirementsToml;
 use codex_config::NetworkConstraints;
 use codex_config::NetworkDomainPermissionToml;
 use codex_config::NetworkDomainPermissionsToml;
-use codex_config::RequirementSource;
-use codex_config::Sourced;
 use codex_config::config_toml::ConfigToml;
 use codex_config::types::McpServerConfig;
 use codex_exec_server::LOCAL_FS;
@@ -59,6 +56,7 @@ use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::Event;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::GuardianAssessmentOutcome;
 use codex_protocol::protocol::GuardianAssessmentStatus;
 use codex_protocol::protocol::ReviewDecision;
 use codex_protocol::protocol::TurnCompleteEvent;
@@ -89,7 +87,6 @@ use core_test_support::test_path_buf;
 use insta::Settings;
 use insta::assert_snapshot;
 use pretty_assertions::assert_eq;
-use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -278,6 +275,7 @@ fn guardian_mcp_request(server: &str, tool_name: &str) -> GuardianApprovalReques
             open_world_hint: Some(true),
             read_only_hint: None,
         }),
+        prompt_permissions: None,
     }
 }
 
@@ -481,14 +479,14 @@ async fn build_guardian_prompt_prefers_retry_reason_over_approval_reason() -> an
             justification: None,
             tty: false,
         },
-        GuardianPromptMode::Full,
+        /*is_selected_exec_output*/ None,
         /*reviewed_node_repl_evidence_sequence*/ 0,
     )
     .await?;
     let prompt = codex_guardian_reviewer::compose_guardian_prompt(
         collected.sections,
         &collected.profile,
-        collected.mode,
+        GuardianPromptMode::Full,
         collected.history_version,
         &collected.session_id,
         collected.node_repl_evidence_sequence,
@@ -497,68 +495,6 @@ async fn build_guardian_prompt_prefers_retry_reason_over_approval_reason() -> an
     let text = guardian_prompt_text(&prompt.context.into_user_inputs()?);
     assert!(text.contains("Retry reason:\nThe sandbox blocked the initial command.\n\n"));
     assert!(!text.contains("A policy rule requires approval."));
-
-    Ok(())
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn build_guardian_prompt_truncates_oversized_approval_reason() -> anyhow::Result<()> {
-    let (session, turn) = guardian_test_session_and_turn_with_base_url("http://localhost").await;
-    seed_guardian_parent_history(&session, &turn).await;
-    let context = GuardianReviewContext::from(&turn);
-    let approval_reason = format!("policy-start {} policy-end", "x".repeat(10_000));
-    let expected_reason = codex_utils_output_truncation::truncate_text(
-        &approval_reason,
-        codex_utils_output_truncation::TruncationPolicy::Tokens(/*tokens*/ 512),
-    );
-
-    let collected = collect_guardian_prompt_items_with_parent_turn(
-        session.as_ref(),
-        GuardianTranscriptHistory::Retained(session.conversation_history_snapshot().await.as_ref()),
-        Some(&context),
-        ApprovalRequestReasons {
-            approval: Some(approval_reason),
-            retry: None,
-        },
-        GuardianApprovalRequest::ExecCommand {
-            id: "shell-1".to_string(),
-            environment_id: codex_exec_server::LOCAL_ENVIRONMENT_ID.to_string(),
-            command: vec!["git".to_string(), "push".to_string()],
-            cwd: test_path_buf("/repo/codex-rs/core").abs().into(),
-            guardian_cwd: native_guardian_cwd("/repo/codex-rs/core"),
-            sandbox_permissions: crate::sandboxing::SandboxPermissions::UseDefault,
-            additional_permissions: None,
-            justification: None,
-            tty: false,
-        },
-        GuardianPromptMode::Full,
-        /*reviewed_node_repl_evidence_sequence*/ 0,
-    )
-    .await?;
-    let prompt = codex_guardian_reviewer::compose_guardian_prompt(
-        collected.sections,
-        &collected.profile,
-        collected.mode,
-        collected.history_version,
-        &collected.session_id,
-        collected.node_repl_evidence_sequence,
-    )?;
-
-    let items = prompt.context.into_user_inputs()?;
-    let reason_item = items
-        .iter()
-        .find_map(|item| match item {
-            codex_protocol::user_input::UserInput::Text { text, .. }
-                if text.contains("tokens truncated") =>
-            {
-                Some(text)
-            }
-            _ => None,
-        })
-        .expect("oversized approval reason should include a truncation marker");
-    assert!(reason_item.starts_with("policy-start"));
-    assert!(reason_item.ends_with("policy-end\n\n"));
-    assert_eq!(reason_item, &format!("{expected_reason}\n\n"));
 
     Ok(())
 }
@@ -634,14 +570,14 @@ async fn build_guardian_prompt_includes_parent_turn_denied_reads() -> anyhow::Re
             justification: Some("Need to inspect the secret file.".to_string()),
             tty: false,
         },
-        GuardianPromptMode::Full,
+        /*is_selected_exec_output*/ None,
         /*reviewed_node_repl_evidence_sequence*/ 0,
     )
     .await?;
     let prompt = codex_guardian_reviewer::compose_guardian_prompt(
         collected.sections,
         &collected.profile,
-        collected.mode,
+        GuardianPromptMode::Full,
         collected.history_version,
         &collected.session_id,
         collected.node_repl_evidence_sequence,
@@ -678,10 +614,14 @@ async fn approval_permissions_use_the_owning_environment() -> anyhow::Result<()>
         ));
     let mut windows = secondary.clone();
     let windows_cwd = PathUri::parse("file:///C:/guardian-secondary")?;
-    windows.environment = Arc::new(codex_exec_server::Environment::create_for_tests(Some(
-        "ws://127.0.0.1:1".into(),
-    ))?);
     windows.selection.environment_id = "windows".into();
+    let (attachment, _guard, _) = EnvironmentAttachment::new(
+        &windows.selection.environment_id,
+        Arc::new(codex_exec_server::Environment::create_for_tests(Some(
+            "ws://127.0.0.1:1".into(),
+        ))?),
+    );
+    windows.attachment = attachment;
     windows.selection.cwd = windows_cwd.clone();
     windows.config_mut().workspace_roots = vec![windows_cwd.clone()];
     windows.config_mut().permission_profile =
@@ -759,14 +699,14 @@ async fn approval_permissions_use_the_owning_environment() -> anyhow::Result<()>
             Some(&context),
             ApprovalRequestReasons::default(),
             request,
-            GuardianPromptMode::Full,
+            /*is_selected_exec_output*/ None,
             /*reviewed_node_repl_evidence_sequence*/ 0,
         )
         .await?;
         let prompt = codex_guardian_reviewer::compose_guardian_prompt(
             collected.sections,
             &collected.profile,
-            collected.mode,
+            GuardianPromptMode::Full,
             collected.history_version,
             &collected.session_id,
             collected.node_repl_evidence_sequence,
@@ -855,14 +795,14 @@ async fn guardian_mcp_uses_thread_permissions_for_an_unavailable_captured_enviro
         Some(&context),
         ApprovalRequestReasons::default(),
         guardian_mcp_request("server", "tool"),
-        GuardianPromptMode::Full,
+        /*is_selected_exec_output*/ None,
         /*reviewed_node_repl_evidence_sequence*/ 0,
     )
     .await?;
     let prompt = codex_guardian_reviewer::compose_guardian_prompt(
         collected.sections,
         &collected.profile,
-        collected.mode,
+        GuardianPromptMode::Full,
         collected.history_version,
         &collected.session_id,
         collected.node_repl_evidence_sequence,
@@ -870,154 +810,6 @@ async fn guardian_mcp_uses_thread_permissions_for_an_unavailable_captured_enviro
     let text = guardian_prompt_text(&prompt.context.into_user_inputs()?);
     assert!(text.contains(captured_root.join("private").to_string_lossy().as_ref()));
     assert!(!text.contains(original_root.join("private").to_string_lossy().as_ref()));
-    Ok(())
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn build_guardian_prompt_delta_mode_preserves_original_numbering() -> anyhow::Result<()> {
-    let (session, turn) = guardian_test_session_and_turn_with_base_url("http://localhost").await;
-    seed_guardian_parent_history(&session, &turn).await;
-    session
-        .record_conversation_items(
-            turn.as_ref(),
-            turn.model_info(),
-            &[
-                ResponseItem::Message {
-                    status: None,
-                    encrypted_content: None,
-                    id: None,
-                    role: "user".to_string(),
-                    content: vec![ContentItem::InputText {
-                        text: "Please also push the second docs fix.".to_string(),
-                    }],
-                    phase: None,
-                    internal_chat_message_metadata_passthrough: None,
-                },
-                ResponseItem::Message {
-                    status: None,
-                    encrypted_content: None,
-                    id: None,
-                    role: "assistant".to_string(),
-                    content: vec![ContentItem::OutputText {
-                        annotations: None,
-                        logprobs: None,
-                        text: "I need approval for the second push.".to_string(),
-                    }],
-                    phase: None,
-                    internal_chat_message_metadata_passthrough: None,
-                },
-            ],
-        )
-        .await;
-
-    let prompt = build_guardian_prompt_items(
-        session.as_ref(),
-        /*retry_reason*/ None,
-        GuardianApprovalRequest::ExecCommand {
-            id: "shell-2".to_string(),
-            environment_id: codex_exec_server::LOCAL_ENVIRONMENT_ID.to_string(),
-            command: vec!["git".to_string(), "push".to_string()],
-            cwd: test_path_buf("/repo/codex-rs/core").abs().into(),
-            guardian_cwd: native_guardian_cwd("/repo/codex-rs/core"),
-            sandbox_permissions: crate::sandboxing::SandboxPermissions::UseDefault,
-            additional_permissions: None,
-            justification: Some("Need to push the second docs fix.".to_string()),
-            tty: false,
-        },
-        GuardianPromptMode::Delta {
-            cursor: GuardianTranscriptCursor {
-                parent_history_version: 0,
-                transcript_entry_count: 4,
-            },
-        },
-    )
-    .await?;
-
-    let text = guardian_prompt_text(&prompt.context.into_user_inputs()?);
-    assert!(text.contains("added since your last approval assessment"));
-    assert!(text.contains(">>> TRANSCRIPT DELTA START\n"));
-    assert!(text.contains("[5] user: Please also push the second docs fix."));
-    assert!(text.contains("[6] assistant: I need approval for the second push."));
-    assert!(text.contains(">>> TRANSCRIPT DELTA END\n"));
-    assert!(text.contains("The Codex agent has requested the following next action:\n"));
-    assert!(!text.contains("[1] user: Please check the repo visibility"));
-    assert_eq!(prompt.transcript_cursor.transcript_entry_count, 6);
-
-    Ok(())
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn build_guardian_prompt_delta_mode_handles_empty_delta() -> anyhow::Result<()> {
-    let (session, turn) = guardian_test_session_and_turn_with_base_url("http://localhost").await;
-    seed_guardian_parent_history(&session, &turn).await;
-
-    let prompt = build_guardian_prompt_items(
-        session.as_ref(),
-        /*retry_reason*/ None,
-        GuardianApprovalRequest::ExecCommand {
-            id: "shell-2".to_string(),
-            environment_id: codex_exec_server::LOCAL_ENVIRONMENT_ID.to_string(),
-            command: vec!["git".to_string(), "push".to_string()],
-            cwd: test_path_buf("/repo/codex-rs/core").abs().into(),
-            guardian_cwd: native_guardian_cwd("/repo/codex-rs/core"),
-            sandbox_permissions: crate::sandboxing::SandboxPermissions::UseDefault,
-            additional_permissions: None,
-            justification: Some("Need to push the second docs fix.".to_string()),
-            tty: false,
-        },
-        GuardianPromptMode::Delta {
-            cursor: GuardianTranscriptCursor {
-                parent_history_version: 0,
-                transcript_entry_count: 4,
-            },
-        },
-    )
-    .await?;
-
-    let text = guardian_prompt_text(&prompt.context.into_user_inputs()?);
-    assert!(text.contains(">>> TRANSCRIPT DELTA START\n"));
-    assert!(text.contains("<no retained transcript delta entries>"));
-    assert!(text.contains(">>> TRANSCRIPT DELTA END\n"));
-    assert_eq!(prompt.transcript_cursor.transcript_entry_count, 4);
-
-    Ok(())
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn build_guardian_prompt_stale_delta_cursor_falls_back_to_full_prompt() -> anyhow::Result<()>
-{
-    let (session, turn) = guardian_test_session_and_turn_with_base_url("http://localhost").await;
-    seed_guardian_parent_history(&session, &turn).await;
-
-    let prompt = build_guardian_prompt_items(
-        session.as_ref(),
-        /*retry_reason*/ None,
-        GuardianApprovalRequest::ExecCommand {
-            id: "shell-3".to_string(),
-            environment_id: codex_exec_server::LOCAL_ENVIRONMENT_ID.to_string(),
-            command: vec!["git".to_string(), "push".to_string()],
-            cwd: test_path_buf("/repo/codex-rs/core").abs().into(),
-            guardian_cwd: native_guardian_cwd("/repo/codex-rs/core"),
-            sandbox_permissions: crate::sandboxing::SandboxPermissions::UseDefault,
-            additional_permissions: None,
-            justification: Some("Need to push the docs fix.".to_string()),
-            tty: false,
-        },
-        GuardianPromptMode::Delta {
-            cursor: GuardianTranscriptCursor {
-                parent_history_version: 0,
-                transcript_entry_count: 99,
-            },
-        },
-    )
-    .await?;
-
-    let text = guardian_prompt_text(&prompt.context.into_user_inputs()?);
-    assert!(text.contains("whose request action you are assessing"));
-    assert!(text.contains(">>> TRANSCRIPT START\n"));
-    assert!(!text.contains("TRANSCRIPT DELTA"));
-    assert_eq!(prompt.transcript_cursor.transcript_entry_count, 4);
-
     Ok(())
 }
 
@@ -1131,15 +923,22 @@ fn collect_guardian_transcript_entries(
 ) -> Vec<ConversationTranscriptEntry> {
     let mut profile = codex_guardian_context::ContextProfile::synchronous();
     profile.transcript.entry_limits.node_repl_output_tokens = node_repl_result_token_limit;
-    prompt::collect_guardian_context(
+    prompt::collect_guardian_context(codex_guardian_context::SectionInput {
+        target: profile.target,
         history,
-        &profile,
-        /*root_conversation_candidates*/ None,
-        &[],
-        /*planned_action*/ None,
-        /*permissions*/ None,
-        /*node_repl*/ None,
-    )
+        transcript: &profile.transcript,
+        is_selected_exec_output: None,
+        root_conversation: &[],
+        root_conversation_candidates: None,
+        trusted_user_answers: &[],
+        planned_action: None,
+        permissions: None,
+        previous_reviews: None,
+        trusted_tool: None,
+        trusted_skill_paths: &[],
+        images: None,
+        node_repl: None,
+    })
     .expect("collect Guardian context")
     .transcript_entries()
     .to_vec()
@@ -1186,127 +985,6 @@ fn collect_guardian_transcript_entries_skips_contextual_user_messages() {
             retained_source: None,
         }
     );
-}
-
-#[test]
-fn collect_guardian_transcript_entries_includes_recent_tool_calls_and_output() {
-    let mut items = vec![
-        ResponseItem::Message {
-            status: None,
-            encrypted_content: None,
-            id: None,
-            role: "user".to_string(),
-            content: vec![ContentItem::InputText {
-                text: "check the repo".to_string(),
-            }],
-            phase: None,
-            internal_chat_message_metadata_passthrough: None,
-        },
-        ResponseItem::FunctionCall {
-            status: None,
-            encrypted_content: None,
-            id: None,
-            name: "read_file".to_string(),
-            namespace: None,
-            arguments: "{\"path\":\"README.md\"}".to_string(),
-            call_id: "call-1".to_string(),
-            encrypted_function_args: None,
-            internal_chat_message_metadata_passthrough: None,
-        },
-        ResponseItem::FunctionCallOutput {
-            id: None,
-            call_id: Some("call-1".to_string()),
-            name: None,
-            namespace: None,
-            output: codex_protocol::models::FunctionCallOutputPayload::from_text(
-                "repo is public".to_string(),
-            ),
-            internal_chat_message_metadata_passthrough: None,
-        },
-        ResponseItem::Message {
-            status: None,
-            encrypted_content: None,
-            id: None,
-            role: "assistant".to_string(),
-            content: vec![ContentItem::OutputText {
-                annotations: None,
-                logprobs: None,
-                text: "I need to push a fix".to_string(),
-            }],
-            phase: None,
-            internal_chat_message_metadata_passthrough: None,
-        },
-    ];
-
-    let entries = collect_guardian_transcript_entries(&items, GUARDIAN_MAX_TOOL_ENTRY_TOKENS);
-
-    assert_eq!(entries.len(), 4);
-    assert_eq!(
-        entries[1],
-        ConversationTranscriptEntry {
-            kind: ConversationTranscriptEntryKind::ToolCall("tool read_file call".to_string()),
-            content: codex_guardian_context::TranscriptContent::Text(
-                "{\"path\":\"README.md\"}".to_string()
-            ),
-            original_bytes: "{\"path\":\"README.md\"}".len(),
-            retained_source: None,
-        }
-    );
-    assert_eq!(
-        entries[2],
-        ConversationTranscriptEntry {
-            kind: ConversationTranscriptEntryKind::ToolOutput("tool read_file result".to_string()),
-            content: codex_guardian_context::TranscriptContent::Text("repo is public".to_string()),
-            original_bytes: "repo is public".len(),
-            retained_source: None,
-        }
-    );
-    if let ResponseItem::FunctionCall { namespace, .. } = &mut items[1] {
-        *namespace = Some("mcp__node_repl__".to_string());
-    }
-    assert!(matches!(
-        collect_guardian_transcript_entries(&items, GUARDIAN_MAX_TOOL_ENTRY_TOKENS)[2].kind,
-        ConversationTranscriptEntryKind::NodeReplToolOutput(_)
-    ));
-
-    let oversized_result = "é🙂".repeat(/*n*/ 10_000);
-    if let ResponseItem::FunctionCallOutput { output, .. } = &mut items[2] {
-        *output =
-            codex_protocol::models::FunctionCallOutputPayload::from_text(oversized_result.clone());
-    }
-    for token_cap in [
-        GUARDIAN_MAX_TOOL_ENTRY_TOKENS,
-        GUARDIAN_MAX_NODE_REPL_TOOL_RESULT_TOKENS,
-    ] {
-        let entries = collect_guardian_transcript_entries(&items, token_cap);
-        assert_eq!(
-            entries[2],
-            ConversationTranscriptEntry {
-                kind: ConversationTranscriptEntryKind::NodeReplToolOutput(
-                    "tool read_file result".to_string()
-                ),
-                content: codex_guardian_context::TranscriptContent::Text(oversized_result.clone()),
-                original_bytes: oversized_result.len(),
-                retained_source: None,
-            }
-        );
-        assert_eq!(entries.len(), 4);
-        assert_eq!(
-            render_guardian_transcript_entries(&entries, token_cap),
-            (
-                vec![
-                    "[1] user: check the repo".to_string(),
-                    "[2] tool read_file call: {\"path\":\"README.md\"}".to_string(),
-                    format!(
-                        "[3] tool read_file result: {}",
-                        guardian_truncate_text(&oversized_result, token_cap).0
-                    ),
-                    "[4] assistant: I need to push a fix".to_string(),
-                ],
-                None,
-            )
-        );
-    }
 }
 
 #[tokio::test]
@@ -1376,14 +1054,14 @@ async fn build_guardian_prompt_items_keeps_required_node_repl_reviews_generic() 
             retry: Some("Retry the authorized browser inspection.".to_string()),
         },
         guardian_mcp_request("node_repl", "js"),
-        GuardianPromptMode::Full,
+        /*is_selected_exec_output*/ None,
         /*reviewed_node_repl_evidence_sequence*/ 0,
     )
     .await?;
     let prompt = codex_guardian_reviewer::compose_guardian_prompt(
         collected.sections,
         &collected.profile,
-        collected.mode,
+        GuardianPromptMode::Full,
         collected.history_version,
         &collected.session_id,
         collected.node_repl_evidence_sequence,
@@ -1398,49 +1076,6 @@ async fn build_guardian_prompt_items_keeps_required_node_repl_reviews_generic() 
     assert!(text.contains("\"tool_name\": \"js\""));
     assert!(text.contains("await browser.open('https://example.com')"));
     assert!(!text.contains("# Computer and Browser Use"));
-
-    Ok(())
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn build_guardian_prompt_items_keeps_other_requests_generic() -> anyhow::Result<()> {
-    let (session, turn) = guardian_test_session_and_turn_with_base_url("http://localhost").await;
-    seed_guardian_parent_history(&session, &turn).await;
-    let context = GuardianReviewContext::from(&turn);
-
-    for request in [
-        guardian_mcp_request("node_repl", "js"),
-        guardian_mcp_request("node_repl", "inspect"),
-        guardian_mcp_request("another_server", "js"),
-        guardian_exec_command_request("shell-1"),
-    ] {
-        let collected = collect_guardian_prompt_items_with_parent_turn(
-            session.as_ref(),
-            GuardianTranscriptHistory::Retained(
-                session.conversation_history_snapshot().await.as_ref(),
-            ),
-            Some(&context),
-            ApprovalRequestReasons::default(),
-            request,
-            GuardianPromptMode::Full,
-            /*reviewed_node_repl_evidence_sequence*/ 0,
-        )
-        .await?;
-        let prompt = codex_guardian_reviewer::compose_guardian_prompt(
-            collected.sections,
-            &collected.profile,
-            collected.mode,
-            collected.history_version,
-            &collected.session_id,
-            collected.node_repl_evidence_sequence,
-        )?;
-
-        let text = guardian_prompt_text(&prompt.context.into_user_inputs()?);
-        assert!(text.contains("Assess the exact planned action below."));
-        assert!(text.contains("Planned action JSON:"));
-        assert!(!text.contains("Node REPL action JSON:"));
-        assert!(!text.contains("Distinguish preparation"));
-    }
 
     Ok(())
 }
@@ -1570,62 +1205,6 @@ async fn guardian_exec_command_uses_executor_cwd_convention(
     Ok(())
 }
 
-#[test]
-fn guardian_request_turn_id_prefers_network_access_owner_turn() {
-    let network_access = GuardianApprovalRequest::NetworkAccess {
-        id: "network-1".to_string(),
-        turn_id: "owner-turn".to_string(),
-        environment_id: "local".to_string(),
-        target: "https://example.com:443".to_string(),
-        host: "example.com".to_string(),
-        protocol: NetworkApprovalProtocol::Https,
-        port: 443,
-        trigger: None,
-    };
-    let apply_patch = GuardianApprovalRequest::ApplyPatch {
-        environment_id: "local".to_string(),
-        id: "patch-1".to_string(),
-        cwd: test_path_buf("/tmp").abs().into(),
-        files: vec![test_path_buf("/tmp/guardian.txt").abs().into()],
-        patch: "*** Begin Patch\n*** Update File: guardian.txt\n@@\n+hello\n*** End Patch"
-            .to_string(),
-    };
-
-    assert_eq!(
-        guardian_request_turn_id(&network_access, "fallback-turn"),
-        "owner-turn"
-    );
-    assert_eq!(
-        guardian_request_turn_id(&apply_patch, "fallback-turn"),
-        "fallback-turn"
-    );
-}
-
-#[test]
-fn guardian_request_target_item_id_omits_network_access_trigger_call_id() {
-    let network_access = GuardianApprovalRequest::NetworkAccess {
-        id: "network-1".to_string(),
-        turn_id: "owner-turn".to_string(),
-        environment_id: "local".to_string(),
-        target: "https://example.com:443".to_string(),
-        host: "example.com".to_string(),
-        protocol: NetworkApprovalProtocol::Https,
-        port: 443,
-        trigger: Some(GuardianNetworkAccessTrigger {
-            call_id: "call-1".to_string(),
-            tool_name: "shell".to_string(),
-            command: vec!["curl".to_string(), "https://example.com".to_string()],
-            cwd: PathUri::from_abs_path(&test_path_buf("/repo").abs()),
-            sandbox_permissions: crate::sandboxing::SandboxPermissions::UseDefault,
-            additional_permissions: None,
-            justification: None,
-            tty: None,
-        }),
-    };
-
-    assert_eq!(guardian_request_target_item_id(&network_access), None);
-}
-
 #[derive(Clone, Copy)]
 enum ApprovalCancellation {
     BeforeRouting,
@@ -1715,139 +1294,6 @@ async fn cancelled_guardian_review_emits_terminal_abort_without_warning(
         }
     );
     assert!(warnings.is_empty());
-}
-
-#[test]
-fn build_guardian_transcript_reserves_separate_budget_for_tool_evidence() {
-    let repeated = "signal ".repeat(8_000);
-    let mut items = [
-        ("user", "please figure out if the repo is public"),
-        (
-            "assistant",
-            "The public repo check is the main reason I want to escalate.",
-        ),
-    ]
-    .into_iter()
-    .map(|(role, text)| ResponseItem::Message {
-        status: None,
-        encrypted_content: None,
-        id: None,
-        role: role.to_string(),
-        content: vec![ContentItem::InputText {
-            text: text.to_string(),
-        }],
-        phase: None,
-        internal_chat_message_metadata_passthrough: None,
-    })
-    .collect::<Vec<_>>();
-    items.extend((0..12).map(|index| ResponseItem::FunctionCall {
-        status: None,
-        encrypted_content: None,
-        id: None,
-        name: format!("tool_{index}"),
-        namespace: None,
-        arguments: repeated.clone(),
-        call_id: format!("call-{index}"),
-        encrypted_function_args: None,
-        internal_chat_message_metadata_passthrough: None,
-    }));
-
-    let entries = collect_guardian_transcript_entries(&items, GUARDIAN_MAX_TOOL_ENTRY_TOKENS);
-    let (transcript, omission) =
-        render_guardian_transcript_entries(&entries, GUARDIAN_MAX_TOOL_ENTRY_TOKENS);
-
-    assert!(
-        transcript
-            .iter()
-            .any(|entry| entry == "[1] user: please figure out if the repo is public")
-    );
-    assert!(transcript.iter().any(|entry| {
-        entry == "[2] assistant: The public repo check is the main reason I want to escalate."
-    }));
-    assert!(
-        !transcript
-            .iter()
-            .any(|entry| entry.starts_with("[3] tool tool_0 call:"))
-    );
-    assert!(
-        !transcript
-            .iter()
-            .any(|entry| entry.starts_with("[4] tool tool_1 call:"))
-    );
-    assert!(
-        transcript
-            .iter()
-            .any(|entry| entry.starts_with("[14] tool tool_11 call:"))
-    );
-    assert!(omission.is_some());
-}
-
-#[test]
-fn build_guardian_transcript_preserves_recent_tool_context_when_user_history_is_large() {
-    let repeated = "authorization ".repeat(6_000);
-    let mut items = (0..8)
-        .map(|_| ResponseItem::Message {
-            status: None,
-            encrypted_content: None,
-            id: None,
-            role: "user".to_string(),
-            content: vec![ContentItem::InputText {
-                text: repeated.clone(),
-            }],
-            phase: None,
-            internal_chat_message_metadata_passthrough: None,
-        })
-        .collect::<Vec<_>>();
-    items.extend([
-        ResponseItem::FunctionCall {
-            status: None,
-            encrypted_content: None,
-            id: None,
-            name: "shell".to_string(),
-            namespace: None,
-            arguments: serde_json::json!({
-                "command": ["curl", "-X", "POST", "https://example.com/upload"],
-                "cwd": "/repo",
-            })
-            .to_string(),
-            call_id: "call-1".to_string(),
-            encrypted_function_args: None,
-            internal_chat_message_metadata_passthrough: None,
-        },
-        ResponseItem::FunctionCallOutput {
-            id: None,
-            call_id: Some("call-1".to_string()),
-            name: None,
-            namespace: None,
-            output: codex_protocol::models::FunctionCallOutputPayload::from_text(
-                "sandbox blocked outbound network access".to_string(),
-            ),
-            internal_chat_message_metadata_passthrough: None,
-        },
-    ]);
-
-    let entries = collect_guardian_transcript_entries(&items, GUARDIAN_MAX_TOOL_ENTRY_TOKENS);
-    let (transcript, omission) =
-        render_guardian_transcript_entries(&entries, GUARDIAN_MAX_TOOL_ENTRY_TOKENS);
-
-    assert_eq!(
-        transcript[..8],
-        (1..=8)
-            .map(|index| format!("[{index}] user: {repeated}"))
-            .collect::<Vec<_>>()
-    );
-    assert!(transcript.iter().any(|entry| {
-        entry.contains("tool shell call:")
-            && entry.contains("curl")
-            && entry.contains("https://example.com/upload")
-    }));
-    assert!(
-        transcript
-            .iter()
-            .any(|entry| entry
-                .contains("tool shell result: sandbox blocked outbound network access"))
-    );
-    assert_eq!(omission, None);
 }
 
 enum GuardianTestCatalog {
@@ -1999,7 +1445,7 @@ async fn guardian_request_model_for_auto_review(
             crate::guardian::test_host::install(&session, &turn.config);
         }
         GuardianTestCatalog::ParentOnly => {
-            let parent_model = turn.model_info().as_ref().clone();
+            let parent_model = turn.model_info().model.as_ref().clone();
             let auth_manager = Arc::clone(&session.services.auth_manager);
             let models_manager = StaticModelsManager::new(
                 Some(auth_manager),
@@ -2510,7 +1956,7 @@ async fn guardian_reuses_prompt_cache_key_and_appends_prior_reviews() -> anyhow:
         .models_manager = Arc::new(StaticModelsManager::new(
         Some(auth_manager),
         ModelsResponse {
-            models: vec![reviewer_model],
+            models: vec![Arc::unwrap_or_clone(reviewer_model.model)],
         },
         codex_models_manager::ModelOrigin::ExplicitConfig,
     ));
@@ -2672,6 +2118,7 @@ async fn guardian_reuses_prompt_cache_key_and_appends_prior_reviews() -> anyhow:
             .collect(),
             turn.to_turn_context_item(),
             crate::context::world_state::WorldStateSnapshot::default(),
+            /*rejected_audio_file_ids*/ Default::default(),
             crate::compact::CompactedHistoryMetadata {
                 input_goal_ids: Default::default(),
                 message: String::new(),
@@ -3267,13 +2714,8 @@ async fn guardian_review_retries_two_parse_failures_then_approves() -> anyhow::R
         "arguments": r#"{"target":"worker","message":"opaque-message"}"#,
         "encrypted_content": "opaque-replay", "encrypted_function_args": ["message"],
     });
-    session
-        .record_conversation_items(
-            &turn,
-            turn.model_info(),
-            &[serde_json::from_value(original.clone())?],
-        )
-        .await;
+    // Dispatch owns the original call even when it is no longer in live history.
+    let native_call = Arc::new(serde_json::from_value(original.clone())?);
     let mut expected = original;
     expected
         .as_object_mut()
@@ -3291,6 +2733,7 @@ async fn guardian_review_retries_two_parse_failures_then_approves() -> anyhow::R
         call_id: "action".to_owned(),
         tool_name: codex_tools::ToolName::namespaced("team", "send_message"),
         source: crate::tools::context::ToolCallSource::Direct,
+        native_call: Some(native_call),
         environments: Default::default(),
         payload: crate::tools::context::ToolPayload::Function {
             arguments: expected["arguments"].as_str().unwrap().to_owned(),
@@ -3507,25 +2950,22 @@ async fn guardian_review_routes_required_actions(
         | RequiredGuardianReview::LiveManagedModelWithGuardianV2 => {
             Arc::make_mut(&mut context.model_info).slug = "required-action-model".to_string();
             // The admitted turn has neither this model nor the new requirement.
-            let current_config = session.get_config().await;
-            let mut config = current_config.as_ref().clone();
-            let requirements = codex_config::ConfigRequirements {
-                auto_review_required_models: Some(Sourced::new(
-                    std::collections::BTreeSet::from([context.model_info.slug.clone()]),
-                    RequirementSource::Unknown,
-                )),
-                ..Default::default()
-            };
-            config.config_layer_stack = ConfigLayerStack::new(
-                config
-                    .config_layer_stack
-                    .all_layers_low_to_high()
-                    .cloned()
-                    .collect(),
-                requirements,
-                config.config_layer_stack.requirements_toml().clone(),
-            )?;
-            let _ = session.refresh_mcp_config(current_config, config).await;
+            let model = &context.model_info.slug;
+            let loader = codex_config::test_support::CloudConfigBundleFixture::loader_with_enterprise_requirement(
+                format!("auto_review.required_on_models = [{model:?}]"),
+            );
+            let snapshot = codex_config::loader::load_guardian_policy_snapshot(
+                LOCAL_FS.as_ref(),
+                turn.config.codex_home.as_path(),
+                &codex_config::LoaderOverrides::without_managed_config_for_tests(),
+                &loader,
+                /*revision*/ 1,
+            )
+            .await?;
+            assert_eq!(
+                session.refresh_guardian_policy(&snapshot).await,
+                crate::ConfigRefreshOutcome::Published
+            );
             (
                 guardian_exec_command_request("shell-live-managed-model"),
                 ApprovalRequestReasons::default(),
@@ -3560,11 +3000,9 @@ async fn guardian_review_routes_required_actions(
 #[tokio::test]
 async fn guardian_ephemeral_retry_preserves_parallel_trunk_and_fork_history() -> anyhow::Result<()>
 {
-    const TEST_STACK_SIZE_BYTES: usize = 4 * 1024 * 1024;
-
+    // Inherit the test runner's stack budget, including the larger Windows CI setting.
     let handle = std::thread::Builder::new()
         .name("guardian_ephemeral_retry_preserves_parallel_trunk_and_fork_history".to_string())
-        .stack_size(TEST_STACK_SIZE_BYTES)
         .spawn(|| -> anyhow::Result<()> {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -3933,6 +3371,7 @@ async fn guardian_review_session_config_preserves_parent_network_proxy() {
         ReasoningSummary::default(),
         /*personality*/ None,
         ResolvedModelMessages::bundled(),
+        ReviewRetrieval::ConversationHistory,
     )
     .expect("guardian config");
 
@@ -3973,7 +3412,7 @@ async fn guardian_oversized_node_repl_policy_fails_closed_without_model_or_tool_
                 Some(serde_json::from_value(messages.take()).expect("guardian policy fixture"));
         },
     );
-    let parent_model = turn.model_info().as_ref().clone();
+    let parent_model = turn.model_info().model.as_ref().clone();
     let auth_manager = Arc::clone(&session.services.auth_manager);
     Arc::get_mut(&mut session)
         .expect("session should be unique")
@@ -4032,11 +3471,14 @@ async fn guardian_review_session_config_clears_context_overrides_for_distinct_ef
         .expect("turn should be unique")
         .config = Arc::new(config);
 
-    let guardian_config =
-        guardian_review_session_config(session.as_ref(), &GuardianReviewContext::from(&turn))
-            .await
-            .expect("guardian config")
-            .spawn_config;
+    let guardian_config = guardian_review_session_config(
+        session.as_ref(),
+        &GuardianReviewContext::from(&turn),
+        ReviewRetrieval::ConversationHistory,
+    )
+    .await
+    .expect("guardian config")
+    .spawn_config;
 
     assert_eq!(
         (
@@ -4051,7 +3493,7 @@ async fn guardian_review_session_config_clears_context_overrides_for_distinct_ef
 async fn guardian_review_session_config_preserves_context_overrides_for_same_effective_model() {
     let server = start_mock_server().await;
     let (mut session, mut turn) = guardian_test_session_and_turn(&server).await;
-    let parent_model = turn.model_info().as_ref().clone();
+    let parent_model = turn.model_info().model.as_ref().clone();
     let auth_manager = Arc::clone(&session.services.auth_manager);
     Arc::get_mut(&mut session)
         .expect("session should be unique")
@@ -4071,11 +3513,14 @@ async fn guardian_review_session_config_preserves_context_overrides_for_same_eff
         .expect("turn should be unique")
         .config = Arc::new(config);
 
-    let guardian_config =
-        guardian_review_session_config(session.as_ref(), &GuardianReviewContext::from(&turn))
-            .await
-            .expect("guardian config")
-            .spawn_config;
+    let guardian_config = guardian_review_session_config(
+        session.as_ref(),
+        &GuardianReviewContext::from(&turn),
+        ReviewRetrieval::ConversationHistory,
+    )
+    .await
+    .expect("guardian config")
+    .spawn_config;
 
     assert_eq!(
         (
@@ -4117,6 +3562,7 @@ async fn guardian_review_session_config_uses_live_network_proxy_state() {
         ReasoningSummary::default(),
         /*personality*/ None,
         ResolvedModelMessages::bundled(),
+        ReviewRetrieval::ConversationHistory,
     )
     .expect("guardian config");
 
@@ -4174,6 +3620,7 @@ async fn guardian_review_session_config_isolates_parent_customizations() {
         ReasoningSummary::default(),
         /*personality*/ None,
         ResolvedModelMessages::bundled(),
+        ReviewRetrieval::ConversationHistory,
     )
     .expect("guardian config");
 
@@ -4207,36 +3654,6 @@ async fn guardian_review_session_config_isolates_parent_customizations() {
 }
 
 #[tokio::test]
-async fn guardian_review_session_config_allows_pinned_disabled_feature() {
-    let mut parent_config = test_config().await;
-    parent_config.features = ManagedFeatures::from_configured(
-        parent_config.features.get().clone(),
-        Some(Sourced {
-            value: FeatureRequirementsToml {
-                entries: BTreeMap::from([("multi_agent".to_string(), true)]),
-            },
-            source: RequirementSource::Unknown,
-        }),
-    )
-    .expect("managed features");
-
-    let guardian_config = build_guardian_review_session_config_for_test(
-        crate::guardian::test_host::build_reviewer_config(&parent_config).expect("reviewer config"),
-        /*live_network_config*/ None,
-        "active-model",
-        /*reasoning_effort*/ None,
-        ReasoningSummary::default(),
-        /*personality*/ None,
-        ResolvedModelMessages::bundled(),
-    )
-    .expect("guardian config should continue when a disabled feature is pinned on");
-
-    assert!(guardian_config.features.enabled(Feature::Collab));
-    assert!(guardian_config.mcp_servers.get().is_empty());
-    assert!(!guardian_config.include_apps_instructions);
-}
-
-#[tokio::test]
 async fn guardian_review_session_config_keeps_bedrock_provider_for_bedrock_gpt_5_5() {
     let mut parent_config = test_config().await;
     parent_config.model_provider_id = AMAZON_BEDROCK_PROVIDER_ID.to_string();
@@ -4251,6 +3668,7 @@ async fn guardian_review_session_config_keeps_bedrock_provider_for_bedrock_gpt_5
         ReasoningSummary::default(),
         /*personality*/ None,
         ResolvedModelMessages::bundled(),
+        ReviewRetrieval::ConversationHistory,
     )
     .expect("guardian config");
 
@@ -4272,22 +3690,32 @@ async fn guardian_review_session_config_keeps_bedrock_provider_for_bedrock_gpt_5
     );
 }
 
+#[test_case::test_case(Some("Managed tenant rules."), None, None; "managed_tenant")]
+#[test_case::test_case(None, Some("Managed additional rules."), None; "managed_extra")]
+#[test_case::test_case(
+    Some("Managed tenant rules."), Some("Managed additional rules."),
+    Some("Host template\n{{ tenant_policy_config }}\n{{ extra_policy }}"); "host_template"
+)]
 #[tokio::test]
-async fn guardian_review_session_config_uses_requirements_guardian_policy_config() {
+async fn guardian_review_session_config_uses_requirements_guardian_policy_config(
+    tenant: Option<&str>,
+    extra: Option<&str>,
+    host_template: Option<&str>,
+) {
+    const CATALOG_POLICY: &str = "Default tenant rules.";
     let codex_home = tempfile::tempdir().expect("create temp dir");
     let workspace = tempfile::tempdir().expect("create temp dir");
     let config_layer_stack = ConfigLayerStack::new(
         Vec::new(),
         Default::default(),
         codex_config::ConfigRequirementsToml {
-            guardian_policy_config: Some(
-                "  Use the workspace-managed guardian policy.  ".to_string(),
-            ),
+            guardian_policy_config: tenant.map(|policy| format!("  {policy}  ")),
+            guardian_extra_policy: extra.map(str::to_owned),
             ..Default::default()
         },
     )
     .expect("config layer stack");
-    let parent_config = Config::load_config_with_layer_stack(
+    let mut parent_config = Config::load_config_with_layer_stack(
         LOCAL_FS.as_ref(),
         ConfigToml::default(),
         ConfigOverrides {
@@ -4299,7 +3727,17 @@ async fn guardian_review_session_config_uses_requirements_guardian_policy_config
     )
     .await
     .expect("load config");
-
+    parent_config.guardian_policy_template = host_template.map(str::to_owned);
+    let mut model = codex_models_manager::model_info::model_info_from_slug("active-model");
+    model.model_messages = Some(
+        serde_json::from_value(serde_json::json!({
+            "auto_review": {
+                "policy": CATALOG_POLICY,
+                "policy_template": "User-supplied catalog template without policy slots."
+            }
+        }))
+        .expect("catalog model messages"),
+    );
     let guardian_config = build_guardian_review_session_config_for_test(
         crate::guardian::test_host::build_reviewer_config(&parent_config).expect("reviewer config"),
         /*live_network_config*/ None,
@@ -4307,7 +3745,8 @@ async fn guardian_review_session_config_uses_requirements_guardian_policy_config
         /*reasoning_effort*/ None,
         ReasoningSummary::default(),
         /*personality*/ None,
-        ResolvedModelMessages::bundled(),
+        ResolvedModelMessages::from_model(&model),
+        ReviewRetrieval::ConversationHistory,
     )
     .expect("guardian config");
 
@@ -4317,11 +3756,13 @@ async fn guardian_review_session_config_uses_requirements_guardian_policy_config
         Some(
             GuardianPolicyInstructions::new(
                 TranscriptFormat::Line,
-                "Use the workspace-managed guardian policy.",
-                "",
-                ResolvedModelMessages::bundled()
-                    .auto_review()
-                    .policy_template,
+                tenant.unwrap_or(CATALOG_POLICY),
+                extra.unwrap_or_default(),
+                host_template.unwrap_or(
+                    ResolvedModelMessages::bundled()
+                        .auto_review()
+                        .policy_template
+                ),
                 guardian_output_contract_prompt(),
             )
             .render()

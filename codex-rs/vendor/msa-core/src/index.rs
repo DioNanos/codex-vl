@@ -339,10 +339,10 @@ impl MsaIndex {
                 .and_then(|s| serde_json::from_str::<HashMap<String, serde_json::Value>>(&s).ok())
                 .unwrap_or_default();
             let created_unix = first_i64(&stored, self.fields.created_at).unwrap_or(0);
-            if let Some(f) = filter {
-                if !filter_matches(f, &metadata, created_unix) {
-                    continue;
-                }
+            if let Some(f) = filter
+                && !filter_matches(f, &metadata, created_unix)
+            {
+                continue;
             }
 
             let normalized = if max_raw > 0.0 {
@@ -490,15 +490,15 @@ fn filter_matches(
             _ => return false,
         }
     }
-    if let Some(after) = f.created_after {
-        if created_unix < after.timestamp() {
-            return false;
-        }
+    if let Some(after) = f.created_after
+        && created_unix < after.timestamp()
+    {
+        return false;
     }
-    if let Some(before) = f.created_before {
-        if created_unix > before.timestamp() {
-            return false;
-        }
+    if let Some(before) = f.created_before
+        && created_unix > before.timestamp()
+    {
+        return false;
     }
     true
 }

@@ -420,9 +420,34 @@ fn set_modified_at(path: &Path, modified_at: SystemTime) {
 }
 
 fn readable_tempdir() -> TempDir {
-    // The path decoder enumerates each ancestor. VPS-style TMPDIR parents can
-    // be execute-only, so place these fixtures under the readable checkout.
-    tempfile::tempdir_in(std::env::current_dir().expect("current dir")).expect("tempdir")
+    // The path decoder enumerates each ancestor and merges back at most one
+    // dash-separated pair, so a base path that itself contains '-' breaks
+    // decoding of fixture project paths that carry no embedded "cwd" (for
+    // example a checkout directory named with a dash). Some sandboxes also
+    // mount TMPDIR parents execute-only. Pick the first candidate base whose
+    // ancestors are all readable and whose path has no dash, falling back to
+    // the system default when neither candidate qualifies.
+    let candidates = [
+        std::env::temp_dir(),
+        std::env::current_dir().expect("current dir"),
+    ];
+    for base in candidates {
+        if !base.display().to_string().contains('-') && ancestors_readable(&base) {
+            return tempfile::tempdir_in(&base).expect("tempdir");
+        }
+    }
+    TempDir::new().expect("tempdir")
+}
+
+fn ancestors_readable(root: &Path) -> bool {
+    let mut current = Some(root);
+    while let Some(dir) = current {
+        if std::fs::read_dir(dir).is_err() {
+            return false;
+        }
+        current = dir.parent();
+    }
+    true
 }
 
 #[cfg(windows)]

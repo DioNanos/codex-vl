@@ -117,3 +117,17 @@ test("the packaging gate rejects a payload without the integrity wiring", () => 
   assert.notEqual(result.status, 0, "the gate must reject a payload with no rg wiring");
   assert.match(result.stderr, /does not reference codex-path\/rg/);
 });
+
+test("the packaging gate rejects a postinstall that does not stamp the CLI", () => {
+  const packOutput = buildPayload({
+    mutatePostinstall: (source) =>
+      source.split("STABLE_GIT_COMMIT").join("BUILD_STAMP"),
+  });
+  const result = runGate(packOutput, "unstamped");
+  assert.notEqual(
+    result.status,
+    0,
+    "the gate must reject a payload whose postinstall does not stamp the CLI",
+  );
+  assert.match(result.stderr, /does not reference STABLE_GIT_COMMIT/);
+});

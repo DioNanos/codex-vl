@@ -1,5 +1,6 @@
 ---
 source: tui/src/chatwidget/tests/questions_tests.rs
+assertion_line: 521
 expression: "format!(\"NORMAL\\n{normal}\\n\\nSEARCH\\n{search}\")"
 ---
 NORMAL
@@ -10,7 +11,7 @@ NORMAL
   alpha beta
   alpha gamma
                                                                    Vim: Normal
-  enter submit   ⌃] skip   ⌥↓ main prompt
+  enter submit   ⌃] skip   ⇧→ main prompt
 
 SEARCH
 • Queued follow-up inputs
@@ -21,4 +22,4 @@ SEARCH
   alpha gamma
   /gamma
                                                                    Vim: Normal
-  enter submit   ⌃] skip   ⌥↓ main prompt
+  enter submit   ⌃] skip   ⇧→ main prompt

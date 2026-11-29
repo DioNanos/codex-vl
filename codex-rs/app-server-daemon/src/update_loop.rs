@@ -78,10 +78,20 @@ const RESTART_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 // envelope, and the worst-case six-byte JSON escape for every captured byte.
 const INSTALLER_STDERR_TAIL_BYTES: usize = 2 * 1024;
 const INSTALLER_STDERR_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+// The fork's own install channels. The upstream installer address is never
+// compiled in: the standalone auto-updater refuses before any download (see
+// install_latest_standalone), and on Windows the fork updates through npm.
 #[cfg(unix)]
-const INSTALL_URL: &str = "https://chatgpt.com/codex/install.sh";
+const INSTALL_URL: &str =
+    "https://github.com/DioNanos/codex-vl/releases/latest/download/install.sh";
+// Windows never gets as far as fetching this: install_latest_standalone
+// refuses first, and a package install would need a `standalone` root that
+// selected_release never returns for this fork. The address below is the
+// package page, an HTML document rather than a script, kept so that the
+// constant exists on every target. If this path is ever revived, Windows
+// must refuse explicitly and point to npm instead of running what it fetches.
 #[cfg(windows)]
-const INSTALL_URL: &str = "https://chatgpt.com/codex/install.ps1";
+const INSTALL_URL: &str = "https://www.npmjs.com/package/@mmmbuto/codex-vl";
 
 pub(crate) async fn run(
     http_client_factory: HttpClientFactory,

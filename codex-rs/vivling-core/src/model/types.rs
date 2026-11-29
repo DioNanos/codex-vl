@@ -264,18 +264,13 @@ pub struct BiasCounters {
 
 /// How the Vivling reacts when the user's recent messages mix languages.
 /// `MirrorUser` is the default per design §8.2 P2.10 q.3.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VivlingLanguageMode {
     DominantOnly,
+    #[default]
     MirrorUser,
     Strict,
-}
-
-impl Default for VivlingLanguageMode {
-    fn default() -> Self {
-        Self::MirrorUser
-    }
 }
 
 /// Memory V2 Step 12.B.A — tri-state opt-in for the *expression* LLM
@@ -288,18 +283,13 @@ impl Default for VivlingLanguageMode {
 /// only on rare events (e.g. `turn_complete`). `On` forces the channel
 /// on regardless of stage; `Off` mutes it entirely for this Vivling.
 /// Persisted as part of the V10 schema.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VivlingExpressionMode {
+    #[default]
     Default,
     On,
     Off,
-}
-
-impl Default for VivlingExpressionMode {
-    fn default() -> Self {
-        Self::Default
-    }
 }
 
 /// Detected/override language state for the Vivling. Memory agent will
@@ -420,20 +410,15 @@ impl Default for Provenance {
 }
 
 /// Where a memory record was produced.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProvenanceSource {
+    #[default]
     Turn,
     Loop,
     Lineage,
     MemoryAgent,
     UserExplicit,
-}
-
-impl Default for ProvenanceSource {
-    fn default() -> Self {
-        Self::Turn
-    }
 }
 
 /// Cached CRT footer phrase produced live by the lightweight LLM
