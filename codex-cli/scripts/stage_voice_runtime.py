@@ -287,7 +287,7 @@ def write_link_sdk(runtime: Path, work: Path) -> Path:
                     f"Name: {package}",
                     f"Version: {glib_version if is_glib else gstreamer_version}",
                     "Description: pinned voice runtime (link metadata only)",
-                    *( [f"Requires: {' '.join(requires)}"] if requires else [] ),
+                    *([f"Requires: {' '.join(requires)}"] if requires else []),
                     "",
                     f"Libs: -L${{libdir}} -l{library}",
                     "Cflags:",
@@ -307,9 +307,7 @@ def write_link_sdk(runtime: Path, work: Path) -> Path:
             "the pinned runtime does not carry every library the helper links: "
             + ", ".join(missing)
         )
-    print(
-        f"link SDK written: {sdk} ({len(PKG_CONFIG_LIBRARIES)} pkg-config packages)"
-    )
+    print(f"link SDK written: {sdk} ({len(PKG_CONFIG_LIBRARIES)} pkg-config packages)")
     return sdk
 
 
@@ -348,7 +346,9 @@ def download_source_verified(asset: dict, cache_dir: Path) -> Path:
 
 
 def _run_checked(command: list, cwd: Path, environment: dict) -> None:
-    result = subprocess.run(command, cwd=cwd, env=environment, capture_output=True, text=True)
+    result = subprocess.run(
+        command, cwd=cwd, env=environment, capture_output=True, text=True
+    )
     if result.returncode != 0:
         tail = "\n".join((result.stderr or result.stdout).splitlines()[-12:])
         raise SystemExit(f"`{' '.join(command)}` failed in {cwd}:\n{tail}")
@@ -358,7 +358,9 @@ def _run_checked(command: list, cwd: Path, environment: dict) -> None:
 # gnu helper builds natively on the runner, aarch64 uses the distro cross gcc.
 # ALSA_CC overrides the cross compiler (set in the packaging workflow if the
 # default cross package changes).
-ALSA_CROSS_CC = {"aarch64-unknown-linux-gnu": ("aarch64-linux-gnu-gcc", "aarch64-linux-gnu")}
+ALSA_CROSS_CC = {
+    "aarch64-unknown-linux-gnu": ("aarch64-linux-gnu-gcc", "aarch64-linux-gnu")
+}
 
 
 def build_alsa_static(sdk: Path, voice_target: str, cache_dir: Path) -> None:
@@ -395,7 +397,13 @@ def build_alsa_static(sdk: Path, voice_target: str, cache_dir: Path) -> None:
     if voice_target in ALSA_CROSS_CC:
         cc, host = ALSA_CROSS_CC[voice_target]
         environment["CC"] = os.environ.get("ALSA_CC", cc)
-    command = ["./configure", "--prefix=/usr", "--enable-static", "--disable-shared", "--disable-python"]
+    command = [
+        "./configure",
+        "--prefix=/usr",
+        "--enable-static",
+        "--disable-shared",
+        "--disable-python",
+    ]
     if host:
         command.append(f"--host={host}")
     _run_checked(command, tree, environment)
@@ -450,7 +458,11 @@ def helper_environment(sdk: Path, voice_target: str, build_commit: str) -> dict:
     environment["PKG_CONFIG_PATH"] = pkgconfig
     environment["PKG_CONFIG_LIBDIR"] = pkgconfig
     environment["STABLE_GIT_COMMIT"] = build_commit
-    rpath = "@loader_path/../lib" if voice_target.endswith("-apple-darwin") else "$ORIGIN/../lib"
+    rpath = (
+        "@loader_path/../lib"
+        if voice_target.endswith("-apple-darwin")
+        else "$ORIGIN/../lib"
+    )
     # Single token, same shape the packaging workflows use, so a whitespace
     # split of RUSTFLAGS cannot separate the option from its value.
     flags = [f"-Clink-arg=-Wl,-rpath,{rpath}"]
@@ -461,7 +473,9 @@ def helper_environment(sdk: Path, voice_target: str, build_commit: str) -> dict:
     # The packaged tree must not carry build-machine paths: the release
     # workflows reject a tarball that still mentions the CI checkout.
     cargo_home = Path(environment.get("CARGO_HOME") or Path.home() / ".cargo")
-    target_dir = Path(environment.get("CARGO_TARGET_DIR") or REPO_ROOT / "codex-rs" / "target")
+    target_dir = Path(
+        environment.get("CARGO_TARGET_DIR") or REPO_ROOT / "codex-rs" / "target"
+    )
     for source, replacement in (
         (REPO_ROOT, "/codex-vl"),
         (cargo_home, "/cargo"),
@@ -501,7 +515,9 @@ def cmd_build(args: argparse.Namespace) -> int:
     print("+ " + " ".join(command), flush=True)
     subprocess.run(command, check=True, cwd=REPO_ROOT, env=environment)
     built = (
-        Path(environment.get("CARGO_TARGET_DIR", str(REPO_ROOT / "codex-rs" / "target")))
+        Path(
+            environment.get("CARGO_TARGET_DIR", str(REPO_ROOT / "codex-rs" / "target"))
+        )
         / args.voice_target
         / "release"
         / "codex-voice-host"
@@ -526,11 +542,13 @@ def cmd_assemble(args: argparse.Namespace) -> int:
         raise SystemExit(f"output must be fresh: {output} already exists")
     if not helper.is_file():
         raise SystemExit(f"helper not found: {helper}")
-    if not args.voice_target.endswith("-unknown-linux-gnu") and not args.voice_target.endswith(
-        "-apple-darwin"
-    ):
+    if not args.voice_target.endswith(
+        "-unknown-linux-gnu"
+    ) and not args.voice_target.endswith("-apple-darwin"):
         raise SystemExit(f"unsupported voice target {args.voice_target}")
-    files = json.loads((work / "runtime-files.json").read_text(encoding="utf-8"))["files"]
+    files = json.loads((work / "runtime-files.json").read_text(encoding="utf-8"))[
+        "files"
+    ]
     app_binary = args.app_binary.resolve() if args.app_binary is not None else None
     if app_binary is not None and not app_binary.is_file():
         raise SystemExit(f"app binary not found: {app_binary}")
@@ -575,10 +593,14 @@ def cmd_assemble(args: argparse.Namespace) -> int:
     # The macOS package builds its app binary locally at install time, so the
     # manifest records only what this package actually ships there.
     digests = {"bin/codex": digest(app_binary)} if app_binary is not None else {}
-    digests[f"{RUNTIME_DIR_NAME}/bin/codex-voice-host"] = digest(bin_dir / "codex-voice-host")
+    digests[f"{RUNTIME_DIR_NAME}/bin/codex-voice-host"] = digest(
+        bin_dir / "codex-voice-host"
+    )
     for path in sorted(output.rglob("*")):
         if path.is_file():
-            digests[f"{RUNTIME_DIR_NAME}/{path.relative_to(output).as_posix()}"] = digest(path)
+            digests[f"{RUNTIME_DIR_NAME}/{path.relative_to(output).as_posix()}"] = (
+                digest(path)
+            )
     manifest = {
         "schemaVersion": 1,
         "buildCommit": args.build_commit,
@@ -640,7 +662,9 @@ def cmd_verify(args: argparse.Namespace) -> int:
         [str(helper), "--build-commit"], check=True, capture_output=True, text=True
     ).stdout.strip()
     if reported != args.build_commit:
-        raise SystemExit(f"helper reports build commit {reported}, expected {args.build_commit}")
+        raise SystemExit(
+            f"helper reports build commit {reported}, expected {args.build_commit}"
+        )
     print(f"voice payload verified: {checked} files, helper commit {reported}")
     return 0
 
@@ -655,7 +679,9 @@ def main() -> int:
     stage.add_argument("--cache", type=Path, default=Path(".voice-runtime-cache"))
     stage.set_defaults(func=cmd_stage)
 
-    build = subparsers.add_parser("build", help="build codex-voice-host from this repository")
+    build = subparsers.add_parser(
+        "build", help="build codex-voice-host from this repository"
+    )
     build.add_argument("--work", type=Path, required=True)
     build.add_argument("--voice-target", required=True)
     build.add_argument("--build-commit", required=True)
@@ -676,7 +702,9 @@ def main() -> int:
     assemble.add_argument("--output", type=Path, required=True)
     assemble.set_defaults(func=cmd_assemble)
 
-    verify = subparsers.add_parser("verify", help="re-check an assembled voice directory")
+    verify = subparsers.add_parser(
+        "verify", help="re-check an assembled voice directory"
+    )
     verify.add_argument("--voice-dir", type=Path, required=True)
     verify.add_argument("--voice-target", required=True)
     verify.add_argument("--build-commit", required=True)

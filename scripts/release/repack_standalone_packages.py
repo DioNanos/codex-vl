@@ -64,6 +64,7 @@ REQUIRED_PER_TARGET: dict[str, tuple[str, ...]] = {
     "aarch64-linux-android": ("bin/libc++_shared.so",),
 }
 
+
 # Forbidden substrings in repacked text payloads and in the emitted installer.
 # The packaged binaries are verified byte-identical to the frozen npm tarballs
 # (which the pre-publish audit scans separately), so only text members are
@@ -110,7 +111,9 @@ def leak_scan(label: str, data: bytes) -> None:
         return
     for needle in LEAK_NEEDLES:
         if needle in text:
-            raise RepackError(f"{label}: forbidden substring {needle!r} in repacked payload")
+            raise RepackError(
+                f"{label}: forbidden substring {needle!r} in repacked payload"
+            )
 
 
 def npm_tarball_name(suffix: str, version: str) -> str:
@@ -121,7 +124,9 @@ def package_name(target: str, version: str) -> str:
     return f"codex-vl-package-{target}.tar.gz"
 
 
-def read_vendor_members(tar_path: Path, target: str) -> dict[str, tuple[tarfile.TarInfo, bytes]]:
+def read_vendor_members(
+    tar_path: Path, target: str
+) -> dict[str, tuple[tarfile.TarInfo, bytes]]:
     """Return {relative_path: (info, data)} for package/vendor/<target>/**."""
     prefix = f"package/vendor/{target}/"
     members: dict[str, tuple[tarfile.TarInfo, bytes]] = {}
@@ -143,7 +148,9 @@ def read_vendor_members(tar_path: Path, target: str) -> dict[str, tuple[tarfile.
     return members
 
 
-def check_manifest(members: dict[str, tuple[tarfile.TarInfo, bytes]], target: str, version: str) -> None:
+def check_manifest(
+    members: dict[str, tuple[tarfile.TarInfo, bytes]], target: str, version: str
+) -> None:
     name = "codex-package.json"
     if name not in members:
         raise RepackError(f"{target}: missing {name} in vendor payload")
@@ -161,19 +168,27 @@ def check_manifest(members: dict[str, tuple[tarfile.TarInfo, bytes]], target: st
         )
 
 
-def check_payload(members: dict[str, tuple[tarfile.TarInfo, bytes]], target: str) -> None:
+def check_payload(
+    members: dict[str, tuple[tarfile.TarInfo, bytes]], target: str
+) -> None:
     required = REQUIRED_COMMON + REQUIRED_PER_TARGET[target]
     missing = [name for name in required if name not in members]
     if missing:
-        raise RepackError(f"{target}: missing required payload entries: {', '.join(missing)}")
+        raise RepackError(
+            f"{target}: missing required payload entries: {', '.join(missing)}"
+        )
     for name, (info, _) in members.items():
-        if info.isfile() and not (info.mode & 0o111) and (
-            name.startswith("bin/") or name.startswith("codex-path/")
+        if (
+            info.isfile()
+            and not (info.mode & 0o111)
+            and (name.startswith("bin/") or name.startswith("codex-path/"))
         ):
             # Binaries and bundled helpers must stay executable through the
             # repack; the installer re-asserts this, but a frozen tarball that
             # lost the bit is a packaging defect worth catching early.
-            raise RepackError(f"{target}: {name} is not executable in the frozen tarball")
+            raise RepackError(
+                f"{target}: {name} is not executable in the frozen tarball"
+            )
 
 
 def normalize_info(info: tarfile.TarInfo) -> tarfile.TarInfo:
@@ -209,7 +224,9 @@ def build_archive(members: dict[str, tuple[tarfile.TarInfo, bytes]]) -> bytes:
     return out.getvalue()
 
 
-def verify_roundtrip(archive: bytes, members: dict[str, tuple[tarfile.TarInfo, bytes]]) -> None:
+def verify_roundtrip(
+    archive: bytes, members: dict[str, tuple[tarfile.TarInfo, bytes]]
+) -> None:
     """Re-read the produced archive and prove member bytes match the source."""
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
         seen = set()
@@ -222,13 +239,17 @@ def verify_roundtrip(archive: bytes, members: dict[str, tuple[tarfile.TarInfo, b
                 handle = tar.extractfile(info)
                 data = handle.read() if handle is not None else b""
                 if sha256_bytes(data) != sha256_bytes(members[rel][1]):
-                    raise RepackError(f"repacked member {rel!r} differs from the frozen tarball")
+                    raise RepackError(
+                        f"repacked member {rel!r} differs from the frozen tarball"
+                    )
         missing = set(members) - seen
         if missing:
             raise RepackError(f"repack lost members: {', '.join(sorted(missing))}")
 
 
-EMBED_BEGIN = "# --- BEGIN embedded release checksums (release packaging fills this block) ---"
+EMBED_BEGIN = (
+    "# --- BEGIN embedded release checksums (release packaging fills this block) ---"
+)
 EMBED_END = "# --- END embedded release checksums ---"
 
 

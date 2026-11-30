@@ -310,11 +310,11 @@ test("a canonical export keeps its value up to the build", () => {
   assert.equal(cliBuilds(noted)[0].stamped, true);
   // What comes between the export and the build may do anything but name
   // the stamp.
-  const inBetween = STAMPED.replace(
+  const withCommandBetween = STAMPED.replace(
     BUILD,
     `echo "building"\n          ${BUILD}`,
   );
-  assert.equal(cliBuilds(inBetween)[0].stamped, true);
+  assert.equal(cliBuilds(withCommandBetween)[0].stamped, true);
 });
 
 test("the stamp of one step does not carry over to the next", () => {

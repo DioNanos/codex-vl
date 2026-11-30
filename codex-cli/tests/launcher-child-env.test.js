@@ -103,9 +103,7 @@ function buildFixture(t, { triple, withPlatformPackage, androidShim }) {
   // Repository-local vendor payload (used when the platform package is not
   // resolvable) plus, optionally, the platform package itself so both
   // resolution paths can be exercised.
-  const archRoots = [
-    path.join(pkgRoot, "vendor", triple),
-  ];
+  const archRoots = [path.join(pkgRoot, "vendor", triple)];
   if (withPlatformPackage) {
     const platformPackageRoot = path.join(
       pkgRoot,
@@ -322,16 +320,16 @@ test("android launcher leaves LD_LIBRARY_PATH untouched when unset or empty", (t
   for (const launcher of LAUNCHERS) {
     for (const ldValue of [undefined, ""]) {
       const { result, dump } = runLauncher(fixture, launcher, {
-        env:
-          ldValue === undefined ? {} : { LD_LIBRARY_PATH: ldValue },
+        env: ldValue === undefined ? {} : { LD_LIBRARY_PATH: ldValue },
       });
-      assert.equal(result.status, 0, `${launcher} (LD=${ldValue}) stderr: ${result.stderr}`);
+      assert.equal(
+        result.status,
+        0,
+        `${launcher} (LD=${ldValue}) stderr: ${result.stderr}`,
+      );
       const dumpEnv = readDumpEnv(dump);
       assertLdLibraryPathVerbatim(dumpEnv, ldValue);
-      assertNoVendorDirInLd(
-        dumpEnv,
-        path.dirname(fixture.expectedBinaryPath),
-      );
+      assertNoVendorDirInLd(dumpEnv, path.dirname(fixture.expectedBinaryPath));
       assert.equal(
         dumpEnv.CODEX_SELF_EXE,
         fixture.expectedBinaryPath,
@@ -385,7 +383,8 @@ test("android launcher mirrors child exit codes and survives signal termination"
     });
     assert.ok(signaled.dump, `${launcher}: child ran before termination`);
     assert.ok(
-      (signaled.result.status === 0 || signaled.result.status === 143) ||
+      signaled.result.status === 0 ||
+        signaled.result.status === 143 ||
         signaled.result.signal === "SIGTERM",
       `${launcher}: unexpected termination status=${signaled.result.status} signal=${signaled.result.signal}`,
     );

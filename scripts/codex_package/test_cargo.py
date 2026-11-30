@@ -376,9 +376,7 @@ class SourceBuildV8BackportGateTest(unittest.TestCase):
                 os.environ,
                 {
                     "RUSTY_V8_ARCHIVE": str(archive),
-                    "RUSTY_V8_SRC_BINDING_PATH": str(
-                        self.root / "override-binding.rs"
-                    ),
+                    "RUSTY_V8_SRC_BINDING_PATH": str(self.root / "override-binding.rs"),
                     "FAKE_CARGO_LOG": str(self.log),
                 },
             ),
@@ -397,9 +395,7 @@ class SourceBuildV8BackportGateTest(unittest.TestCase):
                 os.environ,
                 {
                     "RUSTY_V8_ARCHIVE": str(archive),
-                    "RUSTY_V8_SRC_BINDING_PATH": str(
-                        self.root / "override-binding.rs"
-                    ),
+                    "RUSTY_V8_SRC_BINDING_PATH": str(self.root / "override-binding.rs"),
                     "FAKE_CARGO_LOG": str(self.log),
                 },
             ),

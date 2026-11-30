@@ -85,7 +85,13 @@ class InstallerSuite(unittest.TestCase):
         self.bin_dir = root / "bin"
         self.foreign_dir = root / "npm-bin"
         self.assets = root / "assets"
-        for directory in (self.home, self.codex_home, self.bin_dir, self.foreign_dir, self.assets):
+        for directory in (
+            self.home,
+            self.codex_home,
+            self.bin_dir,
+            self.foreign_dir,
+            self.assets,
+        ):
             directory.mkdir()
         self.npm_target = self.foreign_dir / "codex-vl-from-npm"
         self.npm_target.write_bytes(fake_binary("npm"))
@@ -189,7 +195,9 @@ class InstallerSuite(unittest.TestCase):
             start_new_session=True,
         )
 
-    def install_ok(self, release: str = VERSION, **kwargs) -> subprocess.CompletedProcess:
+    def install_ok(
+        self, release: str = VERSION, **kwargs
+    ) -> subprocess.CompletedProcess:
         result = self.run_installer(
             "--from-dir",
             str(self.assets),
@@ -393,14 +401,7 @@ class InstallerSuite(unittest.TestCase):
         # with a redundant ".." segment is still the installer's own link
         # (recoverable), so a reinstall treats it as ours, not as a conflict.
         os.symlink(
-            str(
-                self.standalone_root
-                / "current"
-                / ".."
-                / "current"
-                / "bin"
-                / "codex"
-            ),
+            str(self.standalone_root / "current" / ".." / "current" / "bin" / "codex"),
             self.command_link(),
         )
         result = self.install_ok()
@@ -426,7 +427,11 @@ class InstallerSuite(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("9.9.9", result.stderr)
         self.assertFalse(self.release_dir().exists())
-        staging = list(self.releases_dir().glob(".staging.*")) if self.releases_dir().is_dir() else []
+        staging = (
+            list(self.releases_dir().glob(".staging.*"))
+            if self.releases_dir().is_dir()
+            else []
+        )
         self.assertEqual(staging, [])
 
     def test_rejection_preserves_previous_installation(self) -> None:

@@ -46,9 +46,7 @@ CALL_RE = re.compile(
 # opening paren and ``LOCK_UN`` (call arguments never contain ``;``).
 FLOCK_UNLOCK_RE = re.compile(r"\bflock\s*\(([^;]{0,200}?)LOCK_UN\b", re.DOTALL)
 FLOCK_RECEIVER_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)")
-OPEN_RE = re.compile(
-    r"OpenOptions|File::options|File::create|File::open|\.open\s*\("
-)
+OPEN_RE = re.compile(r"OpenOptions|File::options|File::create|File::open|\.open\s*\(")
 LET_RE = re.compile(r"\b(?:let(?:\s+mut)?)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=")
 GUARD_RE = re.compile(r"is_unsupported_file_lock_error|ErrorKind::Unsupported")
 # Only a cfg(test) attribute makes a block excludable: a plain `mod` is
@@ -102,9 +100,11 @@ ALLOWED_UNGUARDED: dict[tuple[str, str, str], str] = {
     ("file-system/src/local_logs.rs", "directory", "try_lock_shared"): (
         "pre-existing since 0.165; audit A.3.4"
     ),
-    ("app-server/src/request_processors/remote_control_processor.rs", "lock", "try_lock"): (
-        "pre-existing since 0.165; found by this check"
-    ),
+    (
+        "app-server/src/request_processors/remote_control_processor.rs",
+        "lock",
+        "try_lock",
+    ): ("pre-existing since 0.165; found by this check"),
     ("core-plugins/src/marketplace_staging.rs", "lock", "lock"): (
         "pre-existing since 0.165; found by this check"
     ),
@@ -143,7 +143,8 @@ def strip_cfg_test_blocks(text: str) -> str:
         probe = CFG_TEST_RE.search(line)
         # Only strip when the cfg(test) attribute and mod are on adjacent lines.
         starts_block = probe is not None or (
-            "cfg(test)" in line and re.search(r"\b(mod|fn)\s", lines[i + 1] if i + 1 < len(lines) else "")
+            "cfg(test)" in line
+            and re.search(r"\b(mod|fn)\s", lines[i + 1] if i + 1 < len(lines) else "")
         )
         if starts_block:
             depth = 0
@@ -159,7 +160,11 @@ def strip_cfg_test_blocks(text: str) -> str:
                 i += 1
                 if seen_brace and depth <= 0:
                     break
-                if not seen_brace and i < len(lines) and lines[i].strip().startswith("#["):
+                if (
+                    not seen_brace
+                    and i < len(lines)
+                    and lines[i].strip().startswith("#[")
+                ):
                     continue
                 if not seen_brace and i >= len(lines):
                     break
@@ -217,7 +222,7 @@ def scan_tree(root: Path) -> list[str]:
             idx = text.count("\n", 0, m.start())
             if method == "lock" and re.search(
                 rf"\b{re.escape(receiver)}\s*\.\s*lock\s*\([^()]*\)\s*\.\s*await",
-                text[m.start(): m.start() + 80],
+                text[m.start() : m.start() + 80],
             ):
                 # Async mutex lock, not a std File lock.
                 continue

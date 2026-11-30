@@ -98,7 +98,6 @@ SKIP_ASSERT = re.compile(
 )
 
 
-
 def check_aggregator_step(name, agg, step, off_jobs):
     script = str(step.get("run", ""))
     if not any(f"needs.{j}.result" in script for j in off_jobs):

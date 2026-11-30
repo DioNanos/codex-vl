@@ -425,7 +425,10 @@ const PACKAGE_REQUIREMENTS = [
   // the app hides /voice otherwise, without any install-time error. Failing the
   // install here keeps a package that lost the runtime from looking healthy.
   { relative: "codex-resources/voice/bin/codex-voice-host", program: true },
-  { relative: "codex-resources/voice/lib/libgstreamer-1.0.0.dylib", program: false },
+  {
+    relative: "codex-resources/voice/lib/libgstreamer-1.0.0.dylib",
+    program: false,
+  },
 ];
 
 function readRgManifest(manifestPath) {
@@ -433,28 +436,42 @@ function readRgManifest(manifestPath) {
   try {
     text = readFileSync(manifestPath, "utf8");
   } catch (error) {
-    throw new Error(`ripgrep manifest is not readable at ${manifestPath}: ${error.message}`);
+    throw new Error(
+      `ripgrep manifest is not readable at ${manifestPath}: ${error.message}`,
+    );
   }
   // The manifest is a DotSlash script: it carries a shebang line that
   // JSON.parse cannot see.
-  const body = text.startsWith("#!") ? text.slice(text.indexOf("\n") + 1) : text;
+  const body = text.startsWith("#!")
+    ? text.slice(text.indexOf("\n") + 1)
+    : text;
   try {
     return JSON.parse(body);
   } catch (error) {
-    throw new Error(`ripgrep manifest at ${manifestPath} is not valid JSON: ${error.message}`);
+    throw new Error(
+      `ripgrep manifest at ${manifestPath} is not valid JSON: ${error.message}`,
+    );
   }
 }
 
 // Every field the integrity check needs is mandatory. A missing or malformed
 // size or digest must be an error - never a check that is silently skipped.
 function rgPlan(manifest, platformKey = RG_PLATFORM_KEY) {
-  const entry = manifest && manifest.platforms ? manifest.platforms[platformKey] : null;
+  const entry =
+    manifest && manifest.platforms ? manifest.platforms[platformKey] : null;
   if (!entry) {
     throw new Error(`ripgrep manifest has no '${platformKey}' entry`);
   }
-  const provider = entry.providers && entry.providers[0] ? entry.providers[0] : null;
-  if (!provider || typeof provider.url !== "string" || provider.url.length === 0) {
-    throw new Error(`ripgrep manifest entry '${platformKey}' declares no download URL`);
+  const provider =
+    entry.providers && entry.providers[0] ? entry.providers[0] : null;
+  if (
+    !provider ||
+    typeof provider.url !== "string" ||
+    provider.url.length === 0
+  ) {
+    throw new Error(
+      `ripgrep manifest entry '${platformKey}' declares no download URL`,
+    );
   }
   if (!Number.isInteger(entry.size) || entry.size <= 0) {
     throw new Error(
@@ -466,14 +483,19 @@ function rgPlan(manifest, platformKey = RG_PLATFORM_KEY) {
       `ripgrep manifest entry '${platformKey}' uses an unsupported hash: ${entry.hash}`,
     );
   }
-  if (typeof entry.digest !== "string" || !/^[0-9a-f]{64}$/.test(entry.digest)) {
+  if (
+    typeof entry.digest !== "string" ||
+    !/^[0-9a-f]{64}$/.test(entry.digest)
+  ) {
     throw new Error(
       `ripgrep manifest entry '${platformKey}' has no usable sha256 digest: ` +
         JSON.stringify(entry.digest),
     );
   }
   if (typeof entry.path !== "string" || entry.path.length === 0) {
-    throw new Error(`ripgrep manifest entry '${platformKey}' declares no archive member`);
+    throw new Error(
+      `ripgrep manifest entry '${platformKey}' declares no archive member`,
+    );
   }
   return {
     url: provider.url,
@@ -496,7 +518,9 @@ function commandInPath(command, { run = spawnSync, env = process.env } = {}) {
     env,
   });
   if (result.status !== 0) return null;
-  const found = String(result.stdout || "").trim().split("\n")[0];
+  const found = String(result.stdout || "")
+    .trim()
+    .split("\n")[0];
   return found && existsSync(found) ? found : null;
 }
 
@@ -511,7 +535,9 @@ function findCodesign({ run = spawnSync, env = process.env } = {}) {
 
 // tar on macOS is bsdtar; either one writes a member to stdout with -xOf.
 function findArchiveTool({ run = spawnSync, env = process.env } = {}) {
-  return commandInPath("tar", { run, env }) || commandInPath("bsdtar", { run, env });
+  return (
+    commandInPath("tar", { run, env }) || commandInPath("bsdtar", { run, env })
+  );
 }
 
 // Bounded on purpose: a slow network must not leave the install hanging. Three
@@ -531,11 +557,17 @@ const CURL_ARGS = [
 
 function downloadWithCurl(url, dest) {
   if (!commandInPath("curl")) {
-    throw new Error("curl is not available: cannot download the pinned ripgrep");
+    throw new Error(
+      "curl is not available: cannot download the pinned ripgrep",
+    );
   }
-  const result = spawnSync("curl", [...CURL_ARGS, url, "-o", dest], { stdio: "inherit" });
+  const result = spawnSync("curl", [...CURL_ARGS, url, "-o", dest], {
+    stdio: "inherit",
+  });
   if (result.status !== 0) {
-    throw new Error(`download failed for ${url} (curl exited with ${result.status})`);
+    throw new Error(
+      `download failed for ${url} (curl exited with ${result.status})`,
+    );
   }
 }
 
@@ -552,7 +584,9 @@ function extractArchiveMember(archive, member, dest, { run = spawnSync } = {}) {
     maxBuffer: 128 * 1024 * 1024,
   });
   if (extracted.status !== 0) {
-    throw new Error(`failed to extract ${member} from ${path.basename(archive)}`);
+    throw new Error(
+      `failed to extract ${member} from ${path.basename(archive)}`,
+    );
   }
   writeFileSync(dest, extracted.stdout);
 }
@@ -561,13 +595,16 @@ function extractArchiveMember(archive, member, dest, { run = spawnSync } = {}) {
 // a file extracted from a tarball carries no quarantine attribute. So a missing
 // or failing codesign is a loud warning - never a silent skip, and never a
 // reason to throw away a finished 10-30 minute build.
-function codesignAdhoc(target, {
-  platform = os.platform(),
-  find = findCodesign,
-  run = spawnSync,
-  log = (message) => console.log(`[codex-vl] ${message}`),
-  warn = (message) => console.warn(`[codex-vl] ${message}`),
-} = {}) {
+function codesignAdhoc(
+  target,
+  {
+    platform = os.platform(),
+    find = findCodesign,
+    run = spawnSync,
+    log = (message) => console.log(`[codex-vl] ${message}`),
+    warn = (message) => console.warn(`[codex-vl] ${message}`),
+  } = {},
+) {
   if (platform !== "darwin") return false;
   const codesign = find();
   if (!codesign) {
@@ -581,7 +618,9 @@ function codesignAdhoc(target, {
   }
   const verify = run(codesign, ["-v", target], { stdio: "pipe" });
   if (verify.status !== 0) {
-    warn(`codesign verification failed for ${target}: the signature is not trusted`);
+    warn(
+      `codesign verification failed for ${target}: the signature is not trusted`,
+    );
     return false;
   }
   log(`ad-hoc signed ${path.basename(target)}`);
@@ -638,11 +677,15 @@ function provisionRipgrep({
   } else {
     const bytes = readFileSync(archive);
     if (bytes.length !== plan.size) {
-      throw new Error(`ripgrep archive size mismatch: expected ${plan.size}, got ${bytes.length}`);
+      throw new Error(
+        `ripgrep archive size mismatch: expected ${plan.size}, got ${bytes.length}`,
+      );
     }
     const digest = createHash(plan.hash).update(bytes).digest("hex");
     if (digest !== plan.digest) {
-      throw new Error(`ripgrep checksum mismatch: expected ${plan.digest}, got ${digest}`);
+      throw new Error(
+        `ripgrep checksum mismatch: expected ${plan.digest}, got ${digest}`,
+      );
     }
     extractArchiveMember(archive, plan.member, dest);
     rmSync(archive, { force: true });
@@ -735,7 +778,11 @@ function main() {
     rustupOk = hasCommand("rustup");
     if (rustupOk) {
       targetOk = hasRustupTarget(target);
-      logCheck(targetOk, `Rust target ${target}`, `rustup target add ${target}`);
+      logCheck(
+        targetOk,
+        `Rust target ${target}`,
+        `rustup target add ${target}`,
+      );
     } else {
       // Homebrew / standalone Rust installs ship cargo without rustup. On a
       // native arm64 macOS host the aarch64-apple-darwin target is the host
@@ -846,7 +893,10 @@ function main() {
   // binaries (prepare_install: "no complete local package" without it). The
   // source build IS the fork: the variant pins the identity so a staged
   // upstream binary is never executed in its place.
-  const workspaceVersion = readFileSync(path.join(root, "codex-rs", "Cargo.toml"), "utf8")
+  const workspaceVersion = readFileSync(
+    path.join(root, "codex-rs", "Cargo.toml"),
+    "utf8",
+  )
     .split("\n")
     .map((line) => line.trim())
     .find((line) => line.startsWith("version = "));
@@ -883,7 +933,10 @@ function main() {
     provisionError = error;
   }
 
-  const failure = packageLayoutFailure({ packageDir: vendorTargetDir, provisionError });
+  const failure = packageLayoutFailure({
+    packageDir: vendorTargetDir,
+    provisionError,
+  });
   if (failure) {
     fail(
       `${failure}. Reinstall with: npm install -g @mmmbuto/codex-vl@latest ` +

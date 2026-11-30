@@ -70,7 +70,9 @@ mod tests {
 
 class StripCfgTestBlocks(unittest.TestCase):
     def test_top_level_production_code_is_preserved(self):
-        self.assertIn("lock_file.try_lock()", gate.strip_cfg_test_blocks(PROD_FILE_LOCK))
+        self.assertIn(
+            "lock_file.try_lock()", gate.strip_cfg_test_blocks(PROD_FILE_LOCK)
+        )
 
     def test_plain_mod_body_is_preserved(self):
         stripped = gate.strip_cfg_test_blocks(PROD_MOD_LOCK)
@@ -100,7 +102,9 @@ class ScanTree(unittest.TestCase):
         self._write("src/issue.rs", PROD_FILE_LOCK)
         violations = gate.scan_tree(self.root)
         self.assertTrue(
-            any("src/issue.rs:" in v and "lock_file.try_lock()" in v for v in violations),
+            any(
+                "src/issue.rs:" in v and "lock_file.try_lock()" in v for v in violations
+            ),
             f"expected the file-level unguarded lock to fail the gate, got {violations}",
         )
         self.assertEqual(gate.report(list(violations)), 1)
@@ -109,7 +113,9 @@ class ScanTree(unittest.TestCase):
         self._write("src/issue.rs", PROD_MOD_LOCK)
         violations = gate.scan_tree(self.root)
         self.assertTrue(
-            any("src/issue.rs:" in v and "lock_file.try_lock()" in v for v in violations),
+            any(
+                "src/issue.rs:" in v and "lock_file.try_lock()" in v for v in violations
+            ),
             f"expected the production-module unguarded lock to fail the gate, got {violations}",
         )
 

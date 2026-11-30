@@ -55,38 +55,38 @@ treated as a message to the Vivling, not as an error.
 
 ## 3. Commands at a glance
 
-| Command | What it does | Needs |
-|---|---|---|
-| `/vivling` | Dashboard: active status, roster, quick commands | — |
-| `/vivling help` | List of commands, plus current identity summary | — |
-| `/vivling status` | Status, decay, slot usage, loop-owner readiness | hatched |
-| `/vivling roster` (`list`) | List every Vivling with role, name, level | roster non-empty |
-| `/vivling focus <target>` (`switch`, `select`, `use`) | Make another Vivling active | hatched, resolvable target |
-| `/vivling card` | Open the identity card | hatched |
-| `/vivling upgrade` | Open the ZED upgrade card | hatched |
-| `/vivling zed` | Open the ZED Companion panel (bond + gene) | hatched |
-| `/vivling hatch` | Create a new top-level Vivling | free top-level slot |
-| `/vivling promote 10` | Apply the early growth seed (level 10) | hatched |
-| `/vivling promote 60` | Apply the adult seed (level 60, identity reset) | hatched |
-| `/vivling spawn` | Create an inactive local lineage copy | primary, level 30+, free local slot |
-| `/vivling assist <task>` | Ask the brain for a brief, then start a worker turn | hatched, adult, brain on, session |
-| `/vivling <message>` | Local canned reply from the Vivling | hatched |
-| `/vivling brain <on\|off>` | Toggle the brain (deprecated) | adult for `on` |
-| `/vivling model` | Show the current brain profile | hatched |
-| `/vivling model list` | Show assignable models and profiles | hatched |
-| `/vivling model <profile>` | Assign an existing profile | hatched, profile exists in config |
-| `/vivling model <model> [provider] [effort]` | Create/update the per-Vivling profile | hatched |
-| `/vivling mode <on\|off>` | Toggle active help (deprecated) | adult for `on` |
-| `/vivling crt-brain …` | Expression channel control (section 8) | hatched for mutators |
-| `/vivling language …` | Language override and policy (section 9) | hatched |
-| `/vivling memory` | Technical digest of the work memory | hatched |
-| `/vivling recap` | Narrative recap of what was learned | hatched |
-| `/vivling export [path]` | Package the Vivling as `.vivegg` | level 30+ |
-| `/vivling import <path.vivegg>` | Adopt a packaged Vivling | valid `.vivegg` archive, free top-level slot |
-| `/vivling remove <target>` | Remove a non-active Vivling | target not active |
-| `/vivling reset` | Delete the active Vivling state, no confirmation | — |
-| `/vivling layout <full\|line>` | CRT strip layout, saved in config | — |
-| `/vivling loop-strategy <label> <strategy>` | Set a delegated loop's strategy | delegated loop |
+| Command                                               | What it does                                        | Needs                                        |
+| ----------------------------------------------------- | --------------------------------------------------- | -------------------------------------------- |
+| `/vivling`                                            | Dashboard: active status, roster, quick commands    | —                                            |
+| `/vivling help`                                       | List of commands, plus current identity summary     | —                                            |
+| `/vivling status`                                     | Status, decay, slot usage, loop-owner readiness     | hatched                                      |
+| `/vivling roster` (`list`)                            | List every Vivling with role, name, level           | roster non-empty                             |
+| `/vivling focus <target>` (`switch`, `select`, `use`) | Make another Vivling active                         | hatched, resolvable target                   |
+| `/vivling card`                                       | Open the identity card                              | hatched                                      |
+| `/vivling upgrade`                                    | Open the ZED upgrade card                           | hatched                                      |
+| `/vivling zed`                                        | Open the ZED Companion panel (bond + gene)          | hatched                                      |
+| `/vivling hatch`                                      | Create a new top-level Vivling                      | free top-level slot                          |
+| `/vivling promote 10`                                 | Apply the early growth seed (level 10)              | hatched                                      |
+| `/vivling promote 60`                                 | Apply the adult seed (level 60, identity reset)     | hatched                                      |
+| `/vivling spawn`                                      | Create an inactive local lineage copy               | primary, level 30+, free local slot          |
+| `/vivling assist <task>`                              | Ask the brain for a brief, then start a worker turn | hatched, adult, brain on, session            |
+| `/vivling <message>`                                  | Local canned reply from the Vivling                 | hatched                                      |
+| `/vivling brain <on\|off>`                            | Toggle the brain (deprecated)                       | adult for `on`                               |
+| `/vivling model`                                      | Show the current brain profile                      | hatched                                      |
+| `/vivling model list`                                 | Show assignable models and profiles                 | hatched                                      |
+| `/vivling model <profile>`                            | Assign an existing profile                          | hatched, profile exists in config            |
+| `/vivling model <model> [provider] [effort]`          | Create/update the per-Vivling profile               | hatched                                      |
+| `/vivling mode <on\|off>`                             | Toggle active help (deprecated)                     | adult for `on`                               |
+| `/vivling crt-brain …`                                | Expression channel control (section 8)              | hatched for mutators                         |
+| `/vivling language …`                                 | Language override and policy (section 9)            | hatched                                      |
+| `/vivling memory`                                     | Technical digest of the work memory                 | hatched                                      |
+| `/vivling recap`                                      | Narrative recap of what was learned                 | hatched                                      |
+| `/vivling export [path]`                              | Package the Vivling as `.vivegg`                    | level 30+                                    |
+| `/vivling import <path.vivegg>`                       | Adopt a packaged Vivling                            | valid `.vivegg` archive, free top-level slot |
+| `/vivling remove <target>`                            | Remove a non-active Vivling                         | target not active                            |
+| `/vivling reset`                                      | Delete the active Vivling state, no confirmation    | —                                            |
+| `/vivling layout <full\|line>`                        | CRT strip layout, saved in config                   | —                                            |
+| `/vivling loop-strategy <label> <strategy>`           | Set a delegated loop's strategy                     | delegated loop                               |
 
 ## 4. Getting started
 
@@ -566,11 +566,11 @@ When in doubt, `/loop delegation <label>` shows the persisted state.
 
 ## 15. Keyboard reference
 
-| Key | Action |
-|---|---|
-| Ctrl+J | Open or close the Vivling sidebar |
-| PageUp / PageDown | Scroll the sidebar 5 lines (while open) |
-| Ctrl+Up / Ctrl+Down | Scroll the sidebar 1 line (while open) |
+| Key                 | Action                                  |
+| ------------------- | --------------------------------------- |
+| Ctrl+J              | Open or close the Vivling sidebar       |
+| PageUp / PageDown   | Scroll the sidebar 5 lines (while open) |
+| Ctrl+Up / Ctrl+Down | Scroll the sidebar 1 line (while open)  |
 
 Ctrl+J is only intercepted while the composer is **empty**; with text in the
 composer it keeps its editor meaning (insert newline). The scroll keys apply
@@ -578,25 +578,25 @@ while the sidebar is expanded.
 
 ## 16. Troubleshooting
 
-| Message | Cause | Remedy |
-|---|---|---|
-| `No Vivling yet. Use /vivling hatch.` | No hatched Vivling | Run `/vivling hatch` |
-| `All top-level Vivling slots are full (3/3).` | 3 primary/imported Vivlings exist | `/vivling remove` one, or export and reset |
-| `Vivling brain unlocks only at level 60.` | `brain on` below adult | Grow to 60 (`/vivling promote 60` resets identity) or wait |
-| `Active mode unlocks only when the Vivling reaches adult stage.` | `mode on` below adult | Same as above |
-| `` `/vivling spawn` unlocks only at level 30. `` | Primary below level 30 | Grow the primary first |
-| `` `/vivling export` unlocks only at level 30. `` | Active Vivling below level 30 | Grow it first |
-| `No free local spawn slots. Used X/Y.` | All `level/30` local slots taken | Grow the primary, or remove a spawned child |
-| `Cannot remove the active Vivling. Focus another one first.` | `remove` targets the active one | `/vivling focus` another, then remove |
-| `Cannot remove a primary Vivling while spawned lineage children still exist.` | Primary with spawned children | Remove the children first |
-| `Vivling import expects a `.vivegg` file.` | Wrong or missing extension | Use a lowercase `.vivegg` path |
-| `Unsupported language code ...` | Code outside `it en es fr de` | Pick one of the listed codes |
-| `Vivling loop ownership unlocks only at level 60.` / `Enable the Vivling brain first ...` | Delegate/owner with a non-adult or brain-off Vivling | Promote to adult and enable the brain |
-| `` Loop `<label>` has no persisted delegation. `` | Strategy on a non-delegated loop | `/loop delegate <label> vivling` first |
-| `Manage strategy rejected: ...` | Manage gate not green | Assign a profile (`/vivling model <profile>`) and retry |
-| `Unknown Vivling layout; use "full" or "line".` | Bad layout value | Use `full` or `line` |
-| `Vivling layout set to ... for this session only; saving it failed: ...` | config.toml unparsable or `[vivling]` not a table | Fix config.toml; the choice applies until restart |
-| Refresh `skipped (mode off, budget exhausted, ...)`, or chat replies feel canned | Daily budget exhausted or channel muted | `/vivling crt-brain show`, then `reset-budget` or a higher `budget` |
+| Message                                                                                   | Cause                                                | Remedy                                                              |
+| ----------------------------------------------------------------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------- |
+| `No Vivling yet. Use /vivling hatch.`                                                     | No hatched Vivling                                   | Run `/vivling hatch`                                                |
+| `All top-level Vivling slots are full (3/3).`                                             | 3 primary/imported Vivlings exist                    | `/vivling remove` one, or export and reset                          |
+| `Vivling brain unlocks only at level 60.`                                                 | `brain on` below adult                               | Grow to 60 (`/vivling promote 60` resets identity) or wait          |
+| `Active mode unlocks only when the Vivling reaches adult stage.`                          | `mode on` below adult                                | Same as above                                                       |
+| `` `/vivling spawn` unlocks only at level 30. ``                                          | Primary below level 30                               | Grow the primary first                                              |
+| `` `/vivling export` unlocks only at level 30. ``                                         | Active Vivling below level 30                        | Grow it first                                                       |
+| `No free local spawn slots. Used X/Y.`                                                    | All `level/30` local slots taken                     | Grow the primary, or remove a spawned child                         |
+| `Cannot remove the active Vivling. Focus another one first.`                              | `remove` targets the active one                      | `/vivling focus` another, then remove                               |
+| `Cannot remove a primary Vivling while spawned lineage children still exist.`             | Primary with spawned children                        | Remove the children first                                           |
+| `Vivling import expects a `.vivegg` file.`                                                | Wrong or missing extension                           | Use a lowercase `.vivegg` path                                      |
+| `Unsupported language code ...`                                                           | Code outside `it en es fr de`                        | Pick one of the listed codes                                        |
+| `Vivling loop ownership unlocks only at level 60.` / `Enable the Vivling brain first ...` | Delegate/owner with a non-adult or brain-off Vivling | Promote to adult and enable the brain                               |
+| ``Loop `<label>` has no persisted delegation.``                                           | Strategy on a non-delegated loop                     | `/loop delegate <label> vivling` first                              |
+| `Manage strategy rejected: ...`                                                           | Manage gate not green                                | Assign a profile (`/vivling model <profile>`) and retry             |
+| `Unknown Vivling layout; use "full" or "line".`                                           | Bad layout value                                     | Use `full` or `line`                                                |
+| `Vivling layout set to ... for this session only; saving it failed: ...`                  | config.toml unparsable or `[vivling]` not a table    | Fix config.toml; the choice applies until restart                   |
+| Refresh `skipped (mode off, budget exhausted, ...)`, or chat replies feel canned          | Daily budget exhausted or channel muted              | `/vivling crt-brain show`, then `reset-budget` or a higher `budget` |
 
 ## 17. Appendix: aliases and parser notes
 

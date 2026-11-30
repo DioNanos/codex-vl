@@ -2233,7 +2233,7 @@ fn fetch_output_and_config_sanitizers_drop_unrecognized_values() {
     assert!(!out_err.contains("FAKE_"));
     assert!(!out_err.contains("fake-user"));
 
-    // Arbitrary warning + unparseable `From` + recognized ref update lines.
+    // Arbitrary warning + `From` line that fails to parse + recognized ref update lines.
     let stream = concat!(
         "From https://fake-user:FAKE_TOKEN@example.invalid/org/repo\n",
         " * [new branch]      main       -> upstream/main\n",

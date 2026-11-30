@@ -13,9 +13,11 @@ const DEFAULT_SHEBANG = "#!/usr/bin/env node";
 const TERMUX_ROOT = "/data/data/com.termux";
 
 function isTermux(env, platform) {
-  return Boolean(env.TERMUX_VERSION)
-    || env.PREFIX === DEFAULT_TERMUX_PREFIX
-    || platform === "android";
+  return (
+    Boolean(env.TERMUX_VERSION) ||
+    env.PREFIX === DEFAULT_TERMUX_PREFIX ||
+    platform === "android"
+  );
 }
 
 function validatedTermuxPrefix(rawPrefix, warn) {
@@ -23,15 +25,15 @@ function validatedTermuxPrefix(rawPrefix, warn) {
     return DEFAULT_TERMUX_PREFIX;
   }
 
-  const normalized = typeof rawPrefix === "string"
-    ? path.posix.normalize(rawPrefix)
-    : "";
-  const hasParentSegment = typeof rawPrefix === "string"
-    && rawPrefix.split("/").includes("..");
-  const isAllowed = typeof rawPrefix === "string"
-    && path.posix.isAbsolute(rawPrefix)
-    && !hasParentSegment
-    && (normalized === TERMUX_ROOT || normalized.startsWith(`${TERMUX_ROOT}/`));
+  const normalized =
+    typeof rawPrefix === "string" ? path.posix.normalize(rawPrefix) : "";
+  const hasParentSegment =
+    typeof rawPrefix === "string" && rawPrefix.split("/").includes("..");
+  const isAllowed =
+    typeof rawPrefix === "string" &&
+    path.posix.isAbsolute(rawPrefix) &&
+    !hasParentSegment &&
+    (normalized === TERMUX_ROOT || normalized.startsWith(`${TERMUX_ROOT}/`));
 
   if (!isAllowed) {
     warn("Warning: invalid Termux PREFIX; using the default Termux prefix.");
@@ -46,15 +48,20 @@ async function fixLauncherShebang(filePath, prefix, warn) {
     const contents = await fs.readFile(filePath, "utf8");
     const newlineIndex = contents.indexOf("\n");
     const firstLineEnd = newlineIndex === -1 ? contents.length : newlineIndex;
-    const hasCarriageReturn = newlineIndex > 0 && contents[newlineIndex - 1] === "\r";
-    const firstLine = contents.slice(0, hasCarriageReturn ? firstLineEnd - 1 : firstLineEnd);
+    const hasCarriageReturn =
+      newlineIndex > 0 && contents[newlineIndex - 1] === "\r";
+    const firstLine = contents.slice(
+      0,
+      hasCarriageReturn ? firstLineEnd - 1 : firstLineEnd,
+    );
 
     if (firstLine !== DEFAULT_SHEBANG) {
       return;
     }
 
     const replacement = `#!${prefix}/bin/env node`;
-    const lineEnding = newlineIndex === -1 ? "" : hasCarriageReturn ? "\r\n" : "\n";
+    const lineEnding =
+      newlineIndex === -1 ? "" : hasCarriageReturn ? "\r\n" : "\n";
     const rest = newlineIndex === -1 ? "" : contents.slice(newlineIndex + 1);
     await fs.writeFile(filePath, `${replacement}${lineEnding}${rest}`);
   } catch (error) {
@@ -77,11 +84,15 @@ export async function runPostinstall({
   const envPath = path.posix.join(prefix, "bin", "env");
   try {
     if (!existsSync(envPath)) {
-      warn(`Warning: ${envPath} does not exist; launcher shebangs were left unchanged.`);
+      warn(
+        `Warning: ${envPath} does not exist; launcher shebangs were left unchanged.`,
+      );
       return;
     }
   } catch (error) {
-    warn(`Warning: unable to check ${envPath}; launcher shebangs were left unchanged: ${error.message}`);
+    warn(
+      `Warning: unable to check ${envPath}; launcher shebangs were left unchanged: ${error.message}`,
+    );
     return;
   }
 

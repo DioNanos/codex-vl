@@ -42,12 +42,22 @@ class SonameSymlinksTest(unittest.TestCase):
         )
         for command in (
             [
-                gcc, "-shared", "-fPIC", "-Wl,-soname,libvrtfoo.so.2",
-                "-o", str(lib / "libvrtfoo.so.2"), str(source / "tfoo.c"),
+                gcc,
+                "-shared",
+                "-fPIC",
+                "-Wl,-soname,libvrtfoo.so.2",
+                "-o",
+                str(lib / "libvrtfoo.so.2"),
+                str(source / "tfoo.c"),
             ],
             [
-                gcc, "-shared", "-fPIC", "-Wl,-soname,libvrtbar.so.1",
-                "-o", str(lib / "libvrtbar.so.1"), str(source / "tbar.c"),
+                gcc,
+                "-shared",
+                "-fPIC",
+                "-Wl,-soname,libvrtbar.so.1",
+                "-o",
+                str(lib / "libvrtbar.so.1"),
+                str(source / "tbar.c"),
                 str(lib / "libvrtfoo.so.2"),
             ],
         ):

@@ -24,10 +24,7 @@ function createFixture(t) {
   const binDir = path.join(root, "bin");
   mkdirSync(binDir);
   for (const name of launcherNames) {
-    copyFileSync(
-      path.join(sourceRoot, "bin", name),
-      path.join(binDir, name),
-    );
+    copyFileSync(path.join(sourceRoot, "bin", name), path.join(binDir, name));
   }
   return { binDir, root };
 }
@@ -95,11 +92,13 @@ test("invalid Termux PREFIX values never enter the launcher shebang", async (t) 
     });
 
     for (const name of launcherNames) {
-      const shebang = readFileSync(path.join(fixture.binDir, name), "utf8")
-        .split("\n", 1)[0];
+      const shebang = readFileSync(
+        path.join(fixture.binDir, name),
+        "utf8",
+      ).split("\n", 1)[0];
       assert.ok(
-        shebang === "#!/usr/bin/env node"
-          || shebang === "#!/data/data/com.termux/files/usr/bin/env node",
+        shebang === "#!/usr/bin/env node" ||
+          shebang === "#!/data/data/com.termux/files/usr/bin/env node",
         `unexpected shebang for PREFIX=${prefix}: ${shebang}`,
       );
       assert.equal(shebang.includes(prefix), false);
