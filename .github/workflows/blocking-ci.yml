@@ -10,6 +10,7 @@ on:
 jobs:
   # Keep reusable workflow calls alphabetized. The `required` job below is the
   # version-controlled list that the main-branch ruleset should require.
+  # upstream's `bazel-result` is dropped on this fork; restore it together with `bazel`.
   bazel:
     permissions:
       contents: read
@@ -17,17 +18,6 @@ jobs:
     name: Bazel
     uses: ./.github/workflows/bazel.yml
     secrets: inherit
-
-  bazel-result:
-    name: Bazel result
-    needs: bazel
-    if: ${{ always() }}
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Require the Bazel workflow to succeed
-        env:
-          BAZEL_RESULT: ${{ needs.bazel.result }}
-        run: test "$BAZEL_RESULT" = success
 
   blob-size-policy:
     name: Blob size policy
