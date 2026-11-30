@@ -120,6 +120,8 @@ ignore = [
     { id = "RUSTSEC-2026-0550", reason = "hickory-proto 0.25.2 via rama-dns/rama-tcp in codex-network-proxy; affected DNSSEC validation is disabled; reassess before enabling DNSSEC; remove when the Rama upgrade uses Hickory >=0.26.2" },
     { id = "RUSTSEC-2026-0551", reason = "hickory-proto 0.25.2 via rama-dns/rama-tcp in codex-network-proxy; affected DNSSEC validation is disabled; reassess before enabling DNSSEC; remove when the Rama upgrade uses Hickory >=0.26.2" },
     { id = "RUSTSEC-2026-0386", reason = "unsound only via AsyncFd::new with an fd not owned, fixed in 1.53.3 which deprecates the API used here; upstream main still pins 1.52.3; revisit on next upstream merge" },
+    # Reviewed 2026-11-30.
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 enables its AVX-512 backend only under a nightly compiler, and the product builds use the stable toolchain pinned in rust-toolchain.toml; nightly builds only the argument-comment-lint driver, which does not depend on this crate. Remove at the next upstream merge that brings curve25519-dalek >= 5.1.0" },
 ]
 # If this is true, then cargo deny will use the git executable to fetch advisory database.
 # If this is false, then it uses a built-in git library.
